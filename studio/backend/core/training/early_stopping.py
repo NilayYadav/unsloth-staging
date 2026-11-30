@@ -9,10 +9,7 @@ import hashlib
 import json
 import math
 import os
-import re
-import shutil
 import tempfile
-import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -23,72 +20,8 @@ logger = get_logger(__name__)
 MAX_EARLY_STOPPING_PATIENCE = 1000
 _EARLY_STOPPING_DIR = "studio_early_stopping"
 _EARLY_STOPPING_STATE = "studio_early_stopping.safetensors"
-EARLY_STOPPING_SNAPSHOT_PREFIX = ".studio-early-stopping-"
+# Past this the CPU copy of the best weights costs more host RAM than it is worth (a full finetune of a 1B model).
 MAX_BEST_WEIGHTS_BYTES = 2 << 30
-
-
-class _DiskBestWeights:
-    def __init__(
-        self,
-        path,
-        token,
-        directory = None,
-    ):
-        self.path = path
-        self.token = token
-        self.directory = directory
-
-    @classmethod
-    def capture(cls, trainable, output_dir):
-        import torch
-
-        if output_dir:
-            Path(output_dir).mkdir(parents = True, exist_ok = True)
-        directory = tempfile.TemporaryDirectory(
-            prefix = EARLY_STOPPING_SNAPSHOT_PREFIX, dir = output_dir
-        )
-        snapshot = cls(Path(directory.name) / "weights.pt", uuid.uuid4().hex, directory)
-        try:
-            # torch.save copies one storage at a time to the host, so no full host copy is built.
-            torch.save({name: param.detach() for name, param in trainable.items()}, snapshot.path)
-        except Exception:
-            snapshot.close()
-            raise
-        return snapshot
-
-    @staticmethod
-    def checkpoint_path(state_file, token):
-        return state_file.with_name(f"{state_file.stem}-weights-{token}.pt")
-
-    @classmethod
-    def from_checkpoint(cls, state_file, token):
-        if not re.fullmatch(r"[a-f0-9]{32}", token):
-            raise ValueError("invalid early-stopping weights reference")
-        path = cls.checkpoint_path(state_file, token)
-        return cls(path, token) if path.is_file() and not path.is_symlink() else None
-
-    def persist(self, state_file):
-        target = self.checkpoint_path(state_file, self.token)
-        if target.is_file():
-            return
-        try:
-            os.link(self.path, target)
-        except OSError:
-            with tempfile.NamedTemporaryFile(dir = target.parent, delete = False) as handle:
-                pending = Path(handle.name)
-            try:
-                shutil.copyfile(self.path, pending)
-                os.replace(pending, target)
-            finally:
-                pending.unlink(missing_ok = True)
-
-    def load(self):
-        import torch
-        return torch.load(self.path, map_location = "cpu", mmap = True, weights_only = True)
-
-    def close(self):
-        if self.directory is not None:
-            self.directory.cleanup()
 
 
 def early_stopping_patience(value: Any) -> int:
@@ -156,8 +89,7 @@ def create_early_stopping_callback(
             self.bad_evals = 0
             self.stopped_at: Optional[int] = None
             self.restored = False
-            self.restore_failed = False
-            self._best_weights: dict | _DiskBestWeights | None = None
+            self._best_weights: Optional[dict] = None
             self._best_layout: Optional[str] = None
             self._too_large = False
 
@@ -212,15 +144,11 @@ def create_early_stopping_callback(
                 if same_layout and local_progress[:3] == progress[:3]:
                     weights = local_weights if trainable else {}
                     self._too_large = local_progress[3]
-            try:
-                contents = weights.load() if isinstance(weights, _DiskBestWeights) else weights
-                fits = contents is not None and {
-                    name: _local_tensor(param).shape for name, param in trainable.items()
-                } == {name: value.shape for name, value in contents.items()}
-            except Exception as exc:
-                logger.warning(f"Could not read the rank's best weights: {exc}")
-                fits = False
-            if _agree(fits):
+            if _agree(
+                weights is not None
+                and {name: _local_tensor(param).shape for name, param in trainable.items()}
+                == {name: value.shape for name, value in weights.items()}
+            ):
                 self._best_weights = weights
                 self._best_layout = layout
 
@@ -249,13 +177,11 @@ def create_early_stopping_callback(
                         raise ValueError("invalid early-stopping loss")
                     # Bound restored tensors before allocating them.
                     weights = None
-                    if read_weights:
-                        if disk_token := meta.get("disk_weights"):
-                            weights = _DiskBestWeights.from_checkpoint(source, disk_token)
-                        elif source.stat().st_size <= MAX_BEST_WEIGHTS_BYTES + 16 * 1024 * 1024:
-                            weights = {
-                                name: saved.get_tensor(name) for name in saved.keys()
-                            } or None
+                    if (
+                        read_weights
+                        and source.stat().st_size <= MAX_BEST_WEIGHTS_BYTES + 16 * 1024 * 1024
+                    ):
+                        weights = {name: saved.get_tensor(name) for name in saved.keys()} or None
                 return (best_step, best_loss, bad_evals, too_large), weights, meta.get("layout")
             except Exception as exc:
                 logger.warning(f"Could not restore early-stopping progress: {exc}")
@@ -300,17 +226,11 @@ def create_early_stopping_callback(
                     pending = Path(file.name)
                 if weights:
                     try:
-                        if isinstance(weights, _DiskBestWeights):
-                            weights.persist(destination)
-                            save_file(
-                                {}, pending, metadata = {**metadata, "disk_weights": weights.token}
-                            )
-                        else:
-                            save_file(
-                                {name: value.contiguous() for name, value in weights.items()},
-                                pending,
-                                metadata = metadata,
-                            )
+                        save_file(
+                            {name: value.contiguous() for name, value in weights.items()},
+                            pending,
+                            metadata = metadata,
+                        )
                     except Exception as exc:
                         logger.warning(
                             f"Could not save the best weights, saving progress only: {exc}"
@@ -348,7 +268,7 @@ def create_early_stopping_callback(
                 self.best_loss = loss
                 self.best_step = state.global_step
                 self.bad_evals = 0
-                self._keep_best_weights(model, output_dir = getattr(args, "output_dir", None))
+                self._keep_best_weights(model)
                 return
             self.bad_evals += 1
             # At the last step the run ends anyway; calling that an early stop would misreport it.
@@ -377,59 +297,40 @@ def create_early_stopping_callback(
             if user_stop:
                 # Studio's manual stop writes its resume checkpoint after on_train_end.
                 return
-            best = self._best_weights
+            best, self._best_weights = self._best_weights, None
+            finished = self.stopped_at is not None or state.global_step >= state.max_steps
+            can_restore = (
+                finished
+                and self.best_step != state.global_step
+                and best is not None
+                and model is not None
+            )
+            if not (_agree(can_restore) if sharded else can_restore):
+                return
             try:
-                finished = self.stopped_at is not None or state.global_step >= state.max_steps
-                needs_restore = (
-                    finished and self.best_step is not None and self.best_step != state.global_step
-                )
-                can_restore = needs_restore and best is not None and model is not None
-                if not (_agree(can_restore) if sharded else can_restore):
-                    self.restore_failed = needs_restore
-                    return
+                import torch
 
-                # A helper, so mapped tensors are freed before cleanup: Windows cannot delete a mapped file.
-                self._copy_best_weights(model, best)
+                # Check every shape before touching the model, so a mismatch leaves the final weights whole. copy_
+                # casts and moves one tensor at a time, so nothing is staged on the GPU.
+                pairs = [
+                    (_local_tensor(param) if sharded else param, best[name])
+                    for name, param in self._trainable_parameters(model).items()
+                    if name in best
+                ]
+                fits = len(pairs) == len(best) and all(
+                    param.shape == saved.shape for param, saved in pairs
+                )
+                if not (_agree(fits) if sharded else fits):
+                    raise ValueError("a saved tensor no longer matches its parameter's shape")
+                with torch.no_grad():
+                    for param, saved in pairs:
+                        param.copy_(saved)
                 self.restored = True
                 logger.info(
                     f"Restored the weights from step {self.best_step} (eval loss {self.best_loss:.4f})\n"
                 )
             except Exception as exc:
-                self.restore_failed = True
-                logger.warning(f"Could not restore the best weights: {exc}")
-            finally:
-                self.release_best_weights()
-
-        def _copy_best_weights(self, model, best):
-            import torch
-
-            parameters = self._trainable_parameters(model)
-            try:
-                saved = best.load() if isinstance(best, _DiskBestWeights) else best
-                pairs = [
-                    (_local_tensor(param) if sharded else param, saved[name])
-                    for name, param in parameters.items()
-                    if name in saved
-                ]
-                fits = len(pairs) == len(saved) and all(
-                    param.shape == weight.shape for param, weight in pairs
-                )
-            except Exception as exc:
-                logger.warning(f"Could not read the best weights: {exc}")
-                fits = False
-            if not (_agree(fits) if sharded else fits):
-                raise ValueError("saved weights are unavailable or do not match the model")
-            with torch.no_grad():
-                for param, weight in pairs:
-                    param.copy_(weight)
-
-        def release_best_weights(self):
-            best, self._best_weights = self._best_weights, None
-            if isinstance(best, _DiskBestWeights):
-                try:
-                    best.close()
-                except OSError as exc:
-                    logger.warning(f"Could not clean up the best weights: {exc}")
+                logger.warning(f"Could not restore the best weights, keeping the final ones: {exc}")
 
         def _trainable_parameters(self, model):
             if sharded:
@@ -437,10 +338,9 @@ def create_early_stopping_callback(
                 _reshard_units(fsdp2_units(model))
             return {name: param for name, param in model.named_parameters() if param.requires_grad}
 
-        def _keep_best_weights(self, model, *, output_dir):
-            if model is None:
+        def _keep_best_weights(self, model):
+            if model is None or self._too_large:
                 return
-            self._too_large = False
             try:
                 trainable = self._trainable_parameters(model)
                 self._best_layout = _shard_signature(model, trainable) if sharded else None
@@ -448,24 +348,25 @@ def create_early_stopping_callback(
                     trainable = {name: _local_tensor(param) for name, param in trainable.items()}
                 size = sum(param.numel() * param.element_size() for param in trainable.values())
                 if size > MAX_BEST_WEIGHTS_BYTES:
-                    self.release_best_weights()
-                    self._best_weights = _DiskBestWeights.capture(trainable, output_dir)
+                    self._too_large = True
+                    self._best_weights = None
+                    logger.info(
+                        f"Early stopping keeps the final weights: {size / 2**30:.1f} GB of trainable "
+                        "weights is too much to hold a copy of the best ones\n"
+                    )
                     return
                 # Refill the previous copy in place: building a new dict first would hold two copies at once.
-                if (
-                    isinstance(self._best_weights, dict)
-                    and self._best_weights.keys() == trainable.keys()
-                ):
+                if self._best_weights is not None and self._best_weights.keys() == trainable.keys():
                     for n, p in trainable.items():
                         self._best_weights[n].copy_(p.detach())
                 else:
-                    self.release_best_weights()
+                    self._best_weights = None
                     self._best_weights = {
                         n: p.detach().to("cpu", copy = True) for n, p in trainable.items()
                     }
             except Exception as exc:
                 self._too_large = True
-                self.release_best_weights()
+                self._best_weights = None
                 logger.warning(f"Could not keep a copy of the best weights: {exc}")
 
     return EvalLossEarlyStopping()
