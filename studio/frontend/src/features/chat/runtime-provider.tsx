@@ -58,7 +58,6 @@ import {
 } from "./api/chat-adapter";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
-  confirmedChatMessageIds,
   getChatProject,
   streamChatCompletions,
   uploadChatAttachmentOriginal,
@@ -309,7 +308,6 @@ import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
-const unsettledHistoryAppendIds = new Set<string>();
 const pendingRunStartReadyByMessageId = new Map<
   string,
   Promise<string | undefined>
@@ -2348,11 +2346,7 @@ function trackHistoryAppend(
   write: Promise<void>,
 ): Promise<void> {
   pendingHistoryAppendByMessageId.set(messageId, write);
-  unsettledHistoryAppendIds.add(messageId);
   const cleanup = () => {
-    if (pendingHistoryAppendByMessageId.get(messageId) === write) {
-      unsettledHistoryAppendIds.delete(messageId);
-    }
     setTimeout(() => {
       if (pendingHistoryAppendByMessageId.get(messageId) === write) {
         pendingHistoryAppendByMessageId.delete(messageId);
@@ -2540,22 +2534,17 @@ function useStudioRuntimeAdapters(
       const remoteId = aui.threadListItem().getState().remoteId;
       if (!remoteId) return;
       const generation = beginSavedHistoryReconciliation(remoteId);
-      let parentsAtRead: Map<string, string | null> | undefined;
+      let idsAtRead: Set<string> | undefined;
       let runningAtRead = false;
-      const confirmedAtRead = confirmedChatMessageIds(remoteId);
       try {
-        const thread = aui.thread();
-        runningAtRead = thread.getState().isRunning;
-        parentsAtRead = new Map(thread.export().messages.map((item) => [item.message.id, item.parentId]));
-        if ([...parentsAtRead.keys()].some((id) => unsettledHistoryAppendIds.has(id))) {
-          return Promise.resolve(false);
-        }
+        runningAtRead = aui.thread().getState().isRunning;
+        idsAtRead = new Set(aui.thread().export().messages.map((item) => item.message.id));
       } catch {
-        parentsAtRead = undefined;
+        idsAtRead = undefined;
       }
-      // Retry when the idle view changed during the read.
+      // False only when the server copy was never read, so the remote watcher retries.
       return readStoredChatMessages(remoteId)
-        .then(({ messages, fromBackend, backendMessages }) => {
+        .then(({ messages, fromBackend }) => {
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return true;
           }
@@ -2564,48 +2553,13 @@ function useStudioRuntimeAdapters(
           }
           // A legacy browser copy served during an outage is older, not an external update.
           if (fromBackend) {
-            if (backendMessages && parentsAtRead) {
-              const thread = aui.thread();
-              const current = thread.export().messages;
-              const state = thread.getState();
-              if (
-                runningAtRead || state.isRunning ||
-                state.messages.some((message) => message.composer?.isEditing) ||
-                useChatRuntimeStore.getState().editingMessageId != null ||
-                current.length !== parentsAtRead.size ||
-                current.some(({ message, parentId }) =>
-                  parentsAtRead.get(message.id) !== parentId ||
-                  unsettledHistoryAppendIds.has(message.id),
-                )
-              ) return false;
-            }
-            const applied = reconcileOrdinarySavedMessagesInView(aui, remoteId, messages, {
+            reconcileOrdinarySavedMessagesInView(aui, remoteId, messages, {
               editingMessageId:
                 useChatRuntimeStore.getState().editingMessageId ?? null,
               toThreadMessage,
-              idsAtRead: parentsAtRead && new Set(parentsAtRead.keys()),
-              ...(backendMessages && parentsAtRead && {
-                topology: { messages: backendMessages, confirmedAtRead },
-              }),
+              idsAtRead,
               runningAtRead,
             });
-            if (applied) {
-              try {
-                const thread = aui.thread();
-                const speakingId = thread.getState().speech?.messageId;
-                if (speakingId && !thread.export().messages.some(({ message }) => message.id === speakingId)) {
-                  thread.stopSpeaking();
-                }
-              } catch {
-                // Playback already ended.
-              }
-            }
-            if (!applied && backendMessages && parentsAtRead) {
-              const currentIds = new Set(backendMessages.map(({ id }) => id));
-              for (const id of confirmedAtRead) {
-                if (parentsAtRead.has(id) && !currentIds.has(id)) return false;
-              }
-            }
           }
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return fromBackend;

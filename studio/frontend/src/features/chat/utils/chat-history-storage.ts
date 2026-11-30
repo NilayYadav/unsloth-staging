@@ -786,15 +786,9 @@ export async function listStoredChatMessages(
   return (await readStoredChatMessages(threadId)).messages;
 }
 
-type StoredChatMessagesRead = {
-  messages: MessageRecord[];
-  fromBackend: boolean;
-  backendMessages?: MessageRecord[];
-};
-
 export async function readStoredChatMessages(
   threadId: string,
-): Promise<StoredChatMessagesRead> {
+): Promise<{ messages: MessageRecord[]; fromBackend: boolean }> {
   if (isThreadIncognito(threadId)) return { messages: [], fromBackend: false };
   if (isChatThreadDeleted(threadId)) return { messages: [], fromBackend: false };
   if (isPendingNewThread(threadId)) return { messages: [], fromBackend: false };
@@ -825,20 +819,16 @@ export async function readStoredChatMessages(
       const messages = await syncChatMessages(threadId, merged.messages, {
         pruneMissing: false,
       }).catch(() => merged.messages);
-      return { messages, fromBackend: true, backendMessages };
+      return { messages, fromBackend: true };
     }
-    return {
-      messages: merged.messages,
-      fromBackend: true,
-      backendMessages,
-    };
+    return { messages: merged.messages, fromBackend: true };
   }
   if (
     backendMessages &&
     isLegacyChatImportDone() &&
     legacyMessages.length === 0
   ) {
-    return { messages: [], fromBackend: true, backendMessages };
+    return { messages: [], fromBackend: true };
   }
   return {
     messages: legacyMessages.filter(
