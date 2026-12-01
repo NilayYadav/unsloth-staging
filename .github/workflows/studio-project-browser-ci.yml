@@ -1,0 +1,120 @@
+name: Studio project browser live CI
+
+on:
+  push:
+    branches: [studio-project-browser-ci-20553]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-project-browser-ci-20553
+  cancel-in-progress: true
+
+jobs:
+  project-chat:
+    name: Project chat (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+      UNSLOTH_SKIP_AUTOSTART: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      PR_HEAD: c11a95a3adfad2532713f3b55fff23067d48ecdb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NilayYadav/unsloth
+          ref: c11a95a3adfad2532713f3b55fff23067d48ecdb
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Linux runtime prerequisites
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq -o Acquire::Retries=2
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=2 libcurl4-openssl-dev libssl-dev
+      - name: Prepare Windows npm and Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm install -g 'npm@^11'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($path in @("$env:USERPROFILE\.unsloth", "$env:LOCALAPPDATA\uv", "$pwd\source\studio\frontend\node_modules", "$pwd\source\studio\src-tauri\target")) {
+            try { Add-MpPreference -ExclusionPath $path -ErrorAction Stop }
+            catch { Write-Host "Defender exclusion unavailable for a test directory" }
+          }
+      - name: Install Studio from the PR on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: source
+        timeout-minutes: 18
+        run: bash install.sh --local --no-torch
+      - name: Install Studio from the PR on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: source
+        timeout-minutes: 25
+        run: |
+          $child = '$ErrorActionPreference = ''Stop''; $ProgressPreference = ''SilentlyContinue''; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
+          pwsh -NoProfile -ExecutionPolicy Bypass -Command $child
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install Chromium and fetch the public GGUF
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          python -m pip install 'playwright==1.58.0'
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            python -m playwright install --with-deps chromium
+          else
+            python -m playwright install chromium
+          fi
+          python project_browser.py download
+      - name: Verify project chat in Chromium with real Studio and llama.cpp
+        shell: bash
+        timeout-minutes: 8
+        run: python project_browser.py web
+      - name: Install Rust for the Windows desktop build
+        if: runner.os == 'Windows' && !cancelled()
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - name: Build the Windows native Studio app
+        if: runner.os == 'Windows' && !cancelled()
+        shell: pwsh
+        working-directory: source
+        timeout-minutes: 22
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ''
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          python ../project_browser.py desktop-config
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm ci --prefix studio --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx --prefix studio tauri build --debug --no-bundle --config "$pwd/../desktop-probe.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify project chat in Windows Studio WebView2 with real llama.cpp
+        if: runner.os == 'Windows' && success()
+        shell: pwsh
+        timeout-minutes: 8
+        run: python project_browser.py desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: project-browser-${{ matrix.os }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: ignore
