@@ -4,9 +4,9 @@ cd /root
 data=/root/marco-20582
 mkdir -p "$data"
 repo=https://github.com/unslothai/unsloth.git
-fork=https://github.com/NilayYadav/unsloth.git
+fork=https://github.com/NilayYadav/unsloth-staging.git
 before=e6903c7563a66f117e567be095ab6eb53fc5fcbc
-after=91ff1a48f56b2d63a08e3f55554194826c8d0c31
+after=5750949592e5d681319171a79a11089036cf71c6
 model="$data/Marco-DeepResearch-8B-Q4_K_M.gguf"
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl git unzip xz-utils lsof
@@ -28,4 +28,4 @@ llama=$(find /root/.unsloth/llama.cpp -name llama-server -type f -perm -0100 -pr
 test -x "$studio_python"
 test -n "$llama"
 "$llama" --version
-"$studio_python" -u /root/marco_platform_probe.py --before "$data/before" --after "$data/after" --state "$data/results" --model "$model" --llama "$llama" --platform wsl2 --finish-research
+"$studio_python" -u /root/marco_platform_probe.py --before "$data/before" --after "$data/after" --state "$data/results" --model "$model" --llama "$llama" --platform wsl2 --natural 0 --finish-research
