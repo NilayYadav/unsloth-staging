@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 
 BASE = "e6903c7563a66f117e567be095ab6eb53fc5fcbc"
-HEAD = "c0280fa75b84ce77059d0bb656f5ee62e9d4fc55"
+HEAD = "9ba2afa91c7eff3411022ae4dd66652b9e8c1c43"
 LEAK = "I should return only the requested word."
 REPLAY = (
     "<think>\nThe user wants an exact reply.\n</think>\n\nOK\n</think>\n\n"
