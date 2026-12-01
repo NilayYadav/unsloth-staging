@@ -14,12 +14,12 @@ def wait_js(expr, timeout=300, every=1.0):
         except Exception: pass
         time.sleep(every)
     raise TimeoutError(expr)
-def click_x(using, value, timeout=120):
+def click_x(using, value, timeout=120, first=False):
     end = time.time() + timeout
     while True:
         try:
             els = w.finds(using, value)
-            for el in reversed(els):
+            for el in (els if first else reversed(els)):
                 try: w.click(el); return
                 except Exception: pass
         except Exception: pass
@@ -52,9 +52,9 @@ wait_js("return !/Loading models/.test(document.body.innerText)", 900, 2)
 time.sleep(3); w.shot(f"{out}/01_picker.png")
 w.s("POST", "/actions", {"actions": [{"type": "pointer", "id": "m", "parameters": {"pointerType": "mouse"}, "actions": [{"type": "pointerMove", "x": 709, "y": 336, "origin": "viewport"}, {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]}]})
 time.sleep(10)
-click_x("xpath", f"//*[@role='option' and starts-with(normalize-space(.), '{model}')]", 300)
+click_x("xpath", f"//*[@role='option' and starts-with(normalize-space(.), '{model}')]", 300, first=True)
 time.sleep(5)
-click_x("xpath", "//*[(@role='option' or self::button) and starts-with(normalize-space(.), 'Q4_K_M')]", 120)
+click_x("xpath", "//*[(@role='option' or self::button) and starts-with(normalize-space(.), 'Q4_K_M')]", 120, first=True)
 time.sleep(5)
 wait_js("return !!document.querySelector('[aria-label^=\"Model: " + model + "\"]') && !/Starting model|Loading model|Loading cached/.test(document.body.innerText)", 1200, 3)
 w.s("POST", "/actions", {"actions": [{"type": "key", "id": "kb", "actions": [{"type": "keyDown", "value": "\ue00c"}, {"type": "keyUp", "value": "\ue00c"}]}]})
