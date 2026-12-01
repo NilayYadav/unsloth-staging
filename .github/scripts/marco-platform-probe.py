@@ -102,10 +102,13 @@ def studio(source, state, llama, side):
                     proc.wait()
 
 
-def load(client, model, gpu_layers, grammar=None):
-    args = {}
+def load(client, model, gpu_layers, grammar=None, threads=0):
+    flags = []
+    if threads:
+        flags.extend(["--threads", str(threads), "--threads-batch", str(threads)])
     if grammar:
-        args["llama_extra_args"] = ["--grammar-file", str(grammar)]
+        flags.extend(["--grammar-file", str(grammar)])
+    args = {"llama_extra_args": flags}
     if gpu_layers >= 0:
         args.update(gpu_layers=gpu_layers, gpu_memory_mode="manual")
     api(client, "POST", "/api/inference/load", {
@@ -226,6 +229,10 @@ def main():
     cli.add_argument("--gpu-layers", type=int, default=0)
     cli.add_argument("--natural", type=int, default=1)
     cli.add_argument("--finish-research", action="store_true")
+    cli.add_argument("--side", choices=("before","after","both"), default="both")
+    cli.add_argument("--threads", type=int, default=0)
+    cli.add_argument("--natural-max-tokens", type=int, default=1500)
+    cli.add_argument("--skip-replay", action="store_true")
     args = cli.parse_args()
     args.state.mkdir(parents=True, exist_ok=True)
     kernel = platform.release()
@@ -247,6 +254,8 @@ def main():
               "requested_gpu_layers":args.gpu_layers,"model":args.model.name,"results":{}}
     print("PLATFORM", json.dumps({k:v for k,v in report.items() if k != "results"}), flush=True)
     for side, source, ref in (("before", args.before, BASE), ("after", args.after, HEAD)):
+        if args.side not in ("both",side):
+            continue
         actual = git(source,"rev-parse","HEAD")
         if side == "after" and actual != ref:
             # The Windows harness sits in a separate disposable commit. Its source files must match the PR.
@@ -254,37 +263,51 @@ def main():
         else:
             assert actual == ref, (side, actual)
         print("SIDE", side, ref, flush=True)
-        with studio(source, args.state, args.llama, side) as (client, studio_pid):
-            model, status = load(client, args.model, args.gpu_layers, grammar)
-            replay = []
-            cuda_memory = []
-            full_research = None
+        replay = []
+        cuda_memory = {}
+        full_research = None
+        status = {}
+        if not args.skip_replay:
+            with studio(source, args.state, args.llama, side + "-replay") as (client, studio_pid):
+                model, status = load(client, args.model, args.gpu_layers, grammar, args.threads)
+                if args.platform == "cuda":
+                    cuda_memory["replay"] = cuda_allocations(studio_pid)
+                    print("CUDA_STUDIO_DEVICE_MIB", side, json.dumps(cuda_memory["replay"]), flush=True)
+                    assert any(size > 0 for size in cuda_memory["replay"]), "Studio subprocess has no observable CUDA allocation"
+                try:
+                    for stream in (False, True):
+                        text, thought, finish = decode(client, model, stream, "Reply with exactly: OK", 180, 42, 0.0)
+                        facts = {"stream":stream,"closing_tags":text.count("</think>"),"content":text,
+                                 "extra_reasoning_in_trace":LEAK in thought,"finish":finish}
+                        print("REPLAY", side, json.dumps(facts), flush=True)
+                        assert finish == "stop", facts
+                        assert facts["closing_tags"] == (2 if side == "before" else 0), facts
+                        assert facts["extra_reasoning_in_trace"] == (side == "after"), facts
+                        if side == "after":
+                            assert text == "OK", facts
+                        else:
+                            assert LEAK in text, facts
+                        replay.append(facts)
+                finally:
+                    api(client,"POST","/api/inference/unload",{"model_path":model})
+        with studio(source, args.state, args.llama, side + "-natural") as (client, studio_pid):
+            model, natural_status = load(client,args.model,args.gpu_layers,threads=args.threads)
+            if not status:
+                status = natural_status
+            log = args.state / f"{side}-natural-studio.log"
+            launch_lines = [line for line in log.read_text(encoding="utf-8",errors="replace").splitlines()
+                            if "Starting llama-server:" in line]
+            assert launch_lines and not any("--grammar" in line for line in launch_lines), "Natural model launch has a grammar override"
+            print("NATURAL_WITHOUT_REPLAY_GRAMMAR", side, flush=True)
             if args.platform == "cuda":
-                cuda_memory = cuda_allocations(studio_pid)
-                print("CUDA_STUDIO_DEVICE_MIB", side, json.dumps(cuda_memory), flush=True)
-                assert any(size > 0 for size in cuda_memory), "Studio subprocess has no observable CUDA allocation"
-            try:
-                for stream in (False, True):
-                    text, thought, finish = decode(client, model, stream, "Reply with exactly: OK", 180, 42, 0.0)
-                    facts = {"stream":stream,"closing_tags":text.count("</think>"),"content":text,
-                             "extra_reasoning_in_trace":LEAK in thought,"finish":finish}
-                    print("REPLAY", side, json.dumps(facts), flush=True)
-                    assert finish == "stop", facts
-                    assert facts["closing_tags"] == (2 if side == "before" else 0), facts
-                    assert facts["extra_reasoning_in_trace"] == (side == "after"), facts
-                    if side == "after":
-                        assert text == "OK", facts
-                    else:
-                        assert LEAK in text, facts
-                    replay.append(facts)
-            finally:
-                api(client,"POST","/api/inference/unload",{"model_path":model})
-            model, _ = load(client,args.model,args.gpu_layers)
+                cuda_memory["natural"] = cuda_allocations(studio_pid)
+                print("CUDA_STUDIO_NATURAL_DEVICE_MIB", side, json.dumps(cuda_memory["natural"]), flush=True)
+                assert any(size > 0 for size in cuda_memory["natural"]), "Natural Studio process has no observable CUDA allocation"
             natural = []
             try:
                 for index in range(args.natural):
                     for stream, prompt in ((False,"Reply with exactly: OK"),(True,JSON_PROMPT)):
-                        answer, thought, finish = decode(client,model,stream,prompt,1500,index+7,0.6)
+                        answer, thought, finish = decode(client,model,stream,prompt,args.natural_max_tokens,index+7,0.6)
                         valid_json = None
                         if stream:
                             try:
@@ -310,17 +333,22 @@ def main():
                                     "cuda_memory_mib":cuda_memory,"full_research":full_research}
         (args.state / "results.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     if args.platform == "cuda":
-        for side in ("before","after"):
-            logs = [args.state / f"{side}-studio.log", *(args.state / side / "studio/logs").rglob("*.log")]
+        for side in report["results"]:
+            logs = [
+                *args.state.glob(f"{side}-*-studio.log"),
+                *(args.state / f"{side}-natural" / "studio/logs").rglob("*.log"),
+                *(args.state / f"{side}-replay" / "studio/logs").rglob("*.log"),
+            ]
             snippets = []
             for path in logs:
                 if path.is_file():
                     snippets.extend(line.strip() for line in path.read_text(encoding="utf-8",errors="replace").splitlines()
-                                    if re.search(r"offloaded [1-9]\d*/\d+ layers to GPU|CUDA\d+ model buffer size",line,re.I))
+                                    if re.search(r"offloaded [1-9]\d*\s*(?:/|of)\s*\d+ layers to GPU|CUDA\d+ model buffer size",line,re.I))
             print("CUDA_OFFLOAD", side, json.dumps(snippets[:5]), flush=True)
-            if not snippets:
-                print("CUDA allocator proof was captured from the Studio child process", side, flush=True)
-    print("PASS repeated-tag A/B on",args.platform,flush=True)
+    if not args.skip_replay:
+        print("PASS repeated-tag checks",args.platform,args.side,flush=True)
+    if "after" not in report["results"]:
+        return
     result = report["results"]["after"]["research"]
     if not result["steps"] or not result["valid_steps"]:
         raise SystemExit("The patched Deep Research run did not produce a valid plan")
