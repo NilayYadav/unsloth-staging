@@ -1,0 +1,1 @@
+Call the python tool (not edit_file, not terminal) with a script of 500 lines. Line k of the script is exactly `x_k = k * 3` with k replaced by the number, for k from 1 to 500, each statement on its own physical line, all written out with no loops. The final line is print(x_500). Do not explain, just call the python tool.
