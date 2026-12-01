@@ -650,12 +650,6 @@ export const he = {
       clearDataFailed: "ניקוי נתוני האתרים נכשל. נסה שוב.",
     },
   },
-  toolApproval: {
-    sandboxed: "נשאר בארגז החול של מערכת ההפעלה. רואה רק: {paths}.",
-    sandboxedNoPaths: "נשאר בארגז החול של מערכת ההפעלה. הנתיבים שצוינו נשארים מוסתרים.",
-    readOnly: "{path} (קריאה בלבד)",
-    writable: "{path} (ניתן לכתיבה)",
-  },
   computerUse: {
     label: "שימוש במחשב",
     pill: "מחשב",

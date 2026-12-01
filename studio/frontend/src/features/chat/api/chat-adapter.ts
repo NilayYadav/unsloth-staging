@@ -89,7 +89,6 @@ function userTexts(
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { computerUseAsk } from "@/features/computer-use/summary";
-import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
@@ -8047,7 +8046,6 @@ export function createOpenAIStreamAdapter(
                         cancelId,
                         computerUseAsk(toolEvent.computer_use),
                         toolEvent.tool_name as string,
-                        sandboxPathsFrom(toolEvent.sandbox_paths),
                       );
                   }
                 } else if (toolEvent.type === "tool_end") {
