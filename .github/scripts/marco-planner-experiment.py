@@ -57,7 +57,7 @@ def main():
     with probe.studio(args.source, state, ENGINE, "live") as (client, pid):
         model, status = probe.load(client, MODEL, 99 if os.uname().sysname == "Darwin" else 0)
         summarize({"model": model, "status": status})
-        assert model.lower().endswith("marco-deepresearch-8b-q4_k_m.gguf"), model
+        assert Path(model.replace(chr(92), "/")).name.casefold() in (MODEL.name.casefold(), MODEL.stem.casefold()), model
         try:
             for _ in range(args.repeats):
                 summarize({"ordinary": probe.research(client, model, finish=args.report)})
