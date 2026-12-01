@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: studio-project-browser-ci-20553-linux-retry
+  group: studio-project-browser-ci-20553-windows-retry
   cancel-in-progress: true
 
 jobs:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        os: [windows-latest]
     env:
       PYTHONUTF8: '1'
       PYTHONUNBUFFERED: '1'

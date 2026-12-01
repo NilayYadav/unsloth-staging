@@ -117,10 +117,16 @@ def settled(page, expect):
 def scene(page, expect, base, token, mode):
     page.set_default_timeout(12000)
     streams = []
-    page.on("response", lambda response: streams.append((urlparse(response.url).path, response.status))
-            if response.request.method == "POST" and (
-                "/chat-runs/" in response.url or "/v1/chat/completions" in response.url
-            ) else None)
+    history_requests = []
+
+    def record_response(response):
+        path = urlparse(response.url).path
+        if response.request.method == "POST" and ("/chat-runs/" in path or path == "/v1/chat/completions"):
+            streams.append((path, response.status))
+        if path.startswith(("/api/chat/threads", "/api/auth/status")):
+            history_requests.append([path, response.status])
+
+    page.on("response", record_response)
     project = page.get_by_role("button", name="New project", exact=True).first
     expect(project).to_be_visible(timeout=30000)
     project.focus()
@@ -213,8 +219,21 @@ def scene(page, expect, base, token, mode):
     row.click()
     expect(page).to_have_url(re.compile(r"[?&]thread="))
     expect(tab).to_have_attribute("data-tab-id", tab_id)
-    page.reload(wait_until="domcontentloaded")
-    expect(answer).to_be_visible(timeout=30000)
+    reload_facts = {"saved_turns": len(replies), "before_reload_url": page.url}
+    try:
+        expect(answer).to_be_visible(timeout=30000)
+        reload_facts["reply_visible_on_saved_route"] = True
+        history_requests.clear()
+        page.reload(wait_until="domcontentloaded")
+        expect(answer).to_be_visible(timeout=30000)
+        reload_facts["reply_visible_after_reload"] = True
+    finally:
+        reload_facts["observed_url"] = page.url
+        reload_facts["visible_assistant_nodes"] = assistant.count()
+        reload_facts["history_requests"] = history_requests
+        reloaded_history = request(base, f"/api/chat/threads/{thread['id']}/messages", token=token)["messages"]
+        reload_facts["saved_assistant_messages_after_reload"] = sum(item["role"] == "assistant" for item in reloaded_history)
+        (OUT / f"{mode}-reload-facts.json").write_text(json.dumps(reload_facts, indent=2), encoding="utf-8")
     if not panel.count():
         panel = open_panel(page, expect)
     settled(page, expect)
@@ -238,7 +257,7 @@ def drive(mode):
     windows = os.name == "nt"
     if mode == "desktop":
         command = [str(SOURCE / "studio/src-tauri/target/debug/unsloth-studio.exe")]
-        port = 19826
+        port = 8888
     else:
         shim = HOME / "bin" / ("unsloth.exe" if windows else "unsloth")
         if not shim.exists():
@@ -279,7 +298,7 @@ def drive(mode):
                                 if "tauri.localhost" in page.url or page.url.startswith("tauri://"))
                     assert page.evaluate("Boolean(window.__TAURI_INTERNALS__)"), "Expected the actual native app"
                     page.set_viewport_size({"width": 1440, "height": 900})
-                    page.context.add_init_script(init)
+                    page.evaluate("() => {" + init + "}")
                     page.reload(wait_until="domcontentloaded")
                     page.wait_for_function("location.pathname.startsWith('/chat')", timeout=30000)
                 else:
