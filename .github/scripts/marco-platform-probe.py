@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 
 BASE = "e6903c7563a66f117e567be095ab6eb53fc5fcbc"
-HEAD = "785c8d4d495887b76dab4ade612d535682d479eb"
+HEAD = "e4112353caa09eb1878e1a7ab2031cdbb680899d"
 LEAK = "I should return only the requested word."
 REPLAY = (
     "<think>\nThe user wants an exact reply.\n</think>\n\nOK\n</think>\n\n"
@@ -167,7 +167,7 @@ def research(client, model, finish=False):
     })
     run = api(client, "POST", "/api/chat/research-runs", {
         "threadId":tid,"userMessageId":mid,"inferenceRequest":{"model":model},
-        "budgets":{"maxSteps":3,"maxSources":6} if finish else {"maxSteps":30,"maxSources":60},
+        "budgets":{"maxSteps":30,"maxSources":60},
         "websitePolicy":{"allowedDomains":[],"blockedDomains":[]},
     })
     path = "/api/chat/research-runs/" + run["id"]
