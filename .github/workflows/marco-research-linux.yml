@@ -1,0 +1,33 @@
+name: Marco Deep Research report on Linux
+on:
+  push:
+    branches: [test-marco-deep-research-on-linux]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Fetch original Marco model
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/marco"
+          model="$RUNNER_TEMP/marco/Marco-DeepResearch-8B-Q4_K_M.gguf"
+          curl --fail --silent --show-error --location --retry 3 --output "$model" 'https://huggingface.co/ATH-MaaS/Marco-DeepResearch-8B-GGUF/resolve/b42b10c59ca50c07c40dbba975cd7d297a44f481/Marco-DeepResearch-8B-Q4_K_M.gguf'
+          echo "50fc14ffcf2bce4cf8ad0085adebe916dca677408aecaba9ee86756163a3268d  $model" | sha256sum --check
+      - name: Install real Studio from PR source
+        run: UNSLOTH_SKIP_AUTOSTART=1 bash ./install.sh --local --no-torch
+      - name: Approve and complete Deep Research with the original Marco model
+        run: |
+          set -euo pipefail
+          export MARCO_PROBE_ROOT="$RUNNER_TEMP/marco"
+          export MARCO_PLATFORM_PROBE="$PWD/.github/scripts/marco-platform-probe.py"
+          export MARCO_LLAMA="$(find "$HOME/.unsloth/llama.cpp" -name llama-server -type f -perm -0100 -print -quit)"
+          "$HOME/.unsloth/studio/unsloth_studio/bin/python" -u .github/scripts/marco-planner-experiment.py "$PWD" --name report --report
