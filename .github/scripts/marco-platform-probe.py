@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 
 BASE = "e6903c7563a66f117e567be095ab6eb53fc5fcbc"
-HEAD = "91ff1a48f56b2d63a08e3f55554194826c8d0c31"
+HEAD = "5750949592e5d681319171a79a11089036cf71c6"
 LEAK = "I should return only the requested word."
 REPLAY = (
     "<think>\nThe user wants an exact reply.\n</think>\n\nOK\n</think>\n\n"
@@ -258,7 +258,7 @@ def main():
             continue
         actual = git(source,"rev-parse","HEAD")
         if side == "after" and actual != ref:
-            # The Windows harness sits in a separate disposable commit. Its source files must match the PR.
+            # The Windows harness sits in a separate disposable commit. Its source files must match the candidate.
             assert not git(source,"diff","--name-only",ref,"HEAD","--","studio","unsloth","unsloth_cli"), actual
         else:
             assert actual == ref, (side, actual)

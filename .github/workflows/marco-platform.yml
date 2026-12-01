@@ -59,7 +59,7 @@ jobs:
           $llama = (Get-ChildItem $llamaDir -Filter 'llama-server.exe' -Recurse -File | Select-Object -First 1).FullName
           if (!(Test-Path $python) -or !$llama) { throw 'Official runtime paths missing' }
           & $llama --version
-          & $python -u .github/scripts/marco-platform-probe.py --before $before --after $env:GITHUB_WORKSPACE --state $root/results --model $model --llama $llama --platform windows --natural 0 --finish-research
+          & $python -u .github/scripts/marco-platform-probe.py --before $before --after $env:GITHUB_WORKSPACE --state $root/results --model $model --llama $llama --platform windows --natural 0 --side after --finish-research
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
   wsl2:
     name: Ubuntu 24.04 under WSL2
