@@ -1,0 +1,93 @@
+name: Marco reasoning platform reproduction
+
+on:
+  push:
+    branches: [test-marco-reasoning-on-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Native Windows Studio and llama.cpp
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      UNSLOTH_SKIP_AUTOSTART: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: Install Studio and Windows llama.cpp from the PR source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          npm install -g 'npm@^11'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File ./install.ps1 --local --no-torch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Load the original Marco GGUF and exercise both Studio builds
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP 'marco-20582'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $before = Join-Path $root 'before'
+          git worktree add --detach $before e6903c7563a66f117e567be095ab6eb53fc5fcbc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $model = Join-Path $root 'Marco-DeepResearch-8B-Q4_K_M.gguf'
+          $url = 'https://huggingface.co/ATH-MaaS/Marco-DeepResearch-8B-GGUF/resolve/b42b10c59ca50c07c40dbba975cd7d297a44f481/Marco-DeepResearch-8B-Q4_K_M.gguf'
+          curl.exe -fL --retry 3 --silent --show-error $url -o $model
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $model -Algorithm SHA256).Hash.ToLower() -ne '50fc14ffcf2bce4cf8ad0085adebe916dca677408aecaba9ee86756163a3268d') { throw 'Marco GGUF checksum differs' }
+          $python = Join-Path $env:USERPROFILE '.unsloth/studio/unsloth_studio/Scripts/python.exe'
+          $llamaDir = Join-Path $env:USERPROFILE '.unsloth/llama.cpp'
+          $llama = (Get-ChildItem $llamaDir -Filter 'llama-server.exe' -Recurse -File | Select-Object -First 1).FullName
+          if (!(Test-Path $python) -or !$llama) { throw 'Official runtime paths missing' }
+          & $llama --version
+          & $python -u .github/scripts/marco-platform-probe.py --before $before --after $env:GITHUB_WORKSPACE --state $root/results --model $model --llama $llama --platform windows
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+  wsl2:
+    name: Ubuntu 24.04 under WSL2
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Import and boot a real WSL2 distro
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP 'marco-wsl'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $archive = Join-Path $root 'rootfs.tar.gz'
+          $url = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz'
+          curl.exe -fL --retry 3 --silent --show-error $url -o $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLower() -ne '2a790896740b14d637dbdc583cce1ba081ac53b9e9cdb46dc09a2f73abbd9934') { throw 'Ubuntu WSL rootfs checksum differs' }
+          wsl --import marco-pr-e2e "$root/distro" $archive --version 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          wsl --list --verbose
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          wsl -d marco-pr-e2e -- uname -a
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install Ubuntu Studio and run the real Marco workflow inside WSL2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = (wsl -d marco-pr-e2e -u root -- wslpath -a ($env:GITHUB_WORKSPACE -replace '\\','/')).Trim()
+          if ($LASTEXITCODE -or !$src.StartsWith('/mnt/')) { throw 'Could not map workspace into WSL2' }
+          wsl -d marco-pr-e2e -u root -- bash -lc "tr -d '\r' < '$src/.github/scripts/marco-platform-probe.py' > /root/marco_platform_probe.py && tr -d '\r' < '$src/.github/scripts/wsl-marco-probe.sh' > /root/wsl-marco-probe.sh && bash /root/wsl-marco-probe.sh"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
