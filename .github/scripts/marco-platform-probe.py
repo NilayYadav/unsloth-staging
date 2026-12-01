@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 
 BASE = "e6903c7563a66f117e567be095ab6eb53fc5fcbc"
-HEAD = "e4112353caa09eb1878e1a7ab2031cdbb680899d"
+HEAD = "c0280fa75b84ce77059d0bb656f5ee62e9d4fc55"
 LEAK = "I should return only the requested word."
 REPLAY = (
     "<think>\nThe user wants an exact reply.\n</think>\n\nOK\n</think>\n\n"
@@ -112,7 +112,7 @@ def load(client, model, gpu_layers, grammar=None, threads=0):
     if gpu_layers >= 0:
         args.update(gpu_layers=gpu_layers, gpu_memory_mode="manual")
     api(client, "POST", "/api/inference/load", {
-        "model_path": str(model), "max_seq_length": 8192, **args,
+        "model_path": str(model), "max_seq_length": int(os.environ.get("MARCO_TEST_CONTEXT_LENGTH", "8192")), **args,
     })
     status = api(client, "GET", "/api/inference/status")
     assert status.get("is_gguf") and status.get("active_model") and status.get("supports_reasoning"), {
@@ -293,7 +293,7 @@ def main():
                             assert LEAK in text, facts
                         replay.append(facts)
                 finally:
-                    api(client,"POST","/api/inference/unload",{"model_path":model})
+                    api(client,"POST","/api/inference/unload",{"model_path":model,"force_cancel_active":True})
         with studio(source, args.state, args.llama, side + "-natural") as (client, studio_pid):
             model, natural_status = load(client,args.model,args.gpu_layers,threads=args.threads)
             if not status:
@@ -325,14 +325,13 @@ def main():
                                  "answer_tail":answer[-280:]}
                         print("NATURAL", side, json.dumps(facts), flush=True)
                         natural.append(facts)
-                research_result = research(client, model)
+                finish = side == "after" and args.finish_research
+                research_result = research(client, model, finish=finish)
                 print("RESEARCH", side, json.dumps(research_result), flush=True)
-                if side == "after" and args.finish_research and research_result.get("valid_steps"):
-                    print("BEGIN_FULL_RESEARCH", side, flush=True)
-                    full_research = research(client, model, finish=True)
-                    print("FULL_RESEARCH", side, json.dumps(full_research), flush=True)
+                if finish:
+                    full_research = research_result
             finally:
-                api(client,"POST","/api/inference/unload",{"model_path":model})
+                api(client,"POST","/api/inference/unload",{"model_path":model,"force_cancel_active":True})
         report["results"][side] = {"status":status,"replay":replay,"natural":natural,"research":research_result,
                                     "cuda_memory_mib":cuda_memory,"full_research":full_research}
         (args.state / "results.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
