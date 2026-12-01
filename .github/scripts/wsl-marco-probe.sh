@@ -6,7 +6,7 @@ mkdir -p "$data"
 repo=https://github.com/unslothai/unsloth.git
 fork=https://github.com/NilayYadav/unsloth-staging.git
 before=e6903c7563a66f117e567be095ab6eb53fc5fcbc
-after=5750949592e5d681319171a79a11089036cf71c6
+after=785c8d4d495887b76dab4ade612d535682d479eb
 model="$data/Marco-DeepResearch-8B-Q4_K_M.gguf"
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl git unzip xz-utils lsof

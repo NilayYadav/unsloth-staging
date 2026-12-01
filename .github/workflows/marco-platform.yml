@@ -2,7 +2,7 @@ name: Marco Deep Research end to end
 
 on:
   push:
-    branches: [test-marco-deep-research-on-windows]
+    branches: [test-marco-final-report-on-windows]
 
 concurrency:
   group: marco-platform-${{ github.ref }}

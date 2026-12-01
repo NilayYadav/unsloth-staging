@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 
 BASE = "e6903c7563a66f117e567be095ab6eb53fc5fcbc"
-HEAD = "5750949592e5d681319171a79a11089036cf71c6"
+HEAD = "785c8d4d495887b76dab4ade612d535682d479eb"
 LEAK = "I should return only the requested word."
 REPLAY = (
     "<think>\nThe user wants an exact reply.\n</think>\n\nOK\n</think>\n\n"
@@ -195,8 +195,12 @@ def research(client, model, finish=False):
                 })
                 approved = True
             if run["status"] in ("failed","cancelled","completed"):
+                report = run.get("report") or ""
                 return {"states":states, "steps":0, **plan_result, "error":run.get("error"),
-                        "report_chars":len(run.get("report") or "")}
+                        "report_chars":len(report), "source_count":len(run.get("sources") or []),
+                        "inline_citations":len(re.findall(r"\]\(https?://", report)),
+                        "markdown_heading":report.startswith("# "),
+                        "answers_repro_question":"gutenberg" in report.lower() and "printing press" in report.lower()}
             time.sleep(0.5)
         return {"states":states, "steps":0, **plan_result, "error":"Timed out waiting for research"}
     finally:
@@ -354,7 +358,11 @@ def main():
         raise SystemExit("The patched Deep Research run did not produce a valid plan")
     if args.finish_research:
         full = report["results"]["after"]["full_research"] or {}
-        if not full.get("report_chars") or "completed" not in full.get("states", []):
+        if not (
+            full.get("report_chars", 0) >= 400 and full.get("source_count", 0) > 0
+            and full.get("markdown_heading") and full.get("answers_repro_question")
+            and "completed" in full.get("states", [])
+        ):
             raise SystemExit("The approved Deep Research run did not produce a completed report")
 
 
