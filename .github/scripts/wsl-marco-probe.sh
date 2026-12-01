@@ -28,4 +28,4 @@ llama=$(find /root/.unsloth/llama.cpp -name llama-server -type f -perm -0100 -pr
 test -x "$studio_python"
 test -n "$llama"
 "$llama" --version
-"$studio_python" -u /root/marco_platform_probe.py --before "$data/before" --after "$data/after" --state "$data/results" --model "$model" --llama "$llama" --platform wsl2
+"$studio_python" -u /root/marco_platform_probe.py --before "$data/before" --after "$data/after" --state "$data/results" --model "$model" --llama "$llama" --platform wsl2 --finish-research

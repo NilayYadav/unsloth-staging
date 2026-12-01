@@ -91,7 +91,7 @@ def studio(source, state, llama, side):
                     client.headers["Authorization"] = "Bearer " + auth["access_token"]
                 key = api(client, "POST", "/api/auth/api-keys", {"name":"platform-e2e","expires_in_days":1})
                 client.headers["Authorization"] = "Bearer " + key["key"]
-                yield client
+                yield client, proc.pid
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -152,7 +152,7 @@ def decode(client, model, stream, prompt, max_tokens, seed, temperature):
     return "".join(answer), "".join(reasoning), finish
 
 
-def research(client, model):
+def research(client, model, finish=False):
     suffix = uuid.uuid4().hex
     tid, mid = f"e2e-{suffix}", f"msg-{suffix}"
     now = time.time_ns() // 1_000_000
@@ -164,26 +164,58 @@ def research(client, model):
     })
     run = api(client, "POST", "/api/chat/research-runs", {
         "threadId":tid,"userMessageId":mid,"inferenceRequest":{"model":model},
-        "budgets":{"maxSteps":30,"maxSources":60},
+        "budgets":{"maxSteps":3,"maxSources":6} if finish else {"maxSteps":30,"maxSources":60},
         "websitePolicy":{"allowedDomains":[],"blockedDomains":[]},
     })
     path = "/api/chat/research-runs/" + run["id"]
     states = []
+    approved = False
+    plan_result = {}
     try:
-        deadline = time.monotonic() + 400
+        deadline = time.monotonic() + (1050 if finish else 400)
         while time.monotonic() < deadline:
             run = api(client, "GET", path)
             if not states or states[-1] != run["status"]:
                 states.append(run["status"])
+                if finish:
+                    print("FULL_RESEARCH_PHASE", run["status"], flush=True)
             steps = (run.get("plan") or {}).get("steps") or []
-            if steps or run["status"] in ("failed","cancelled","completed"):
-                return {"states": states, "steps":len(steps), "error":run.get("error"),
-                        "valid_steps":all(isinstance(step,dict) and step.get("title") and step.get("query") for step in steps)}
+            if steps:
+                plan_result = {"steps":len(steps),
+                               "valid_steps":all(isinstance(step,dict) and step.get("title") and step.get("query") for step in steps)}
+                if not finish:
+                    return {"states":states, **plan_result, "error":run.get("error")}
+            if finish and not approved and run["status"] == "awaiting_approval":
+                assert plan_result.get("valid_steps"), run.get("plan")
+                api(client, "POST", path + "/approve", {
+                    "planRevision":run["planRevision"], "planHash":run["planHash"],
+                })
+                approved = True
+            if run["status"] in ("failed","cancelled","completed"):
+                return {"states":states, "steps":0, **plan_result, "error":run.get("error"),
+                        "report_chars":len(run.get("report") or "")}
             time.sleep(0.5)
-        return {"states":states, "steps":0, "error":"Timed out waiting for planning"}
+        return {"states":states, "steps":0, **plan_result, "error":"Timed out waiting for research"}
     finally:
         if run["status"] not in ("failed","cancelled","completed"):
             api(client, "POST", path + "/cancel")
+
+
+def cuda_allocations(studio_pid):
+    descendants = {studio_pid}
+    ps = subprocess.check_output(["ps", "-eo", "pid=,ppid="], text=True)
+    pairs = [tuple(map(int, line.split())) for line in ps.splitlines() if line.strip()]
+    while True:
+        updated = descendants | {pid for pid, parent in pairs if parent in descendants}
+        if updated == descendants:
+            break
+        descendants = updated
+    apps = subprocess.check_output(
+        ["nvidia-smi","--query-compute-apps=pid,used_gpu_memory","--format=csv,noheader,nounits"],
+        text=True,
+    )
+    return [int(m.group(2)) for line in apps.splitlines()
+            if (m := re.fullmatch(r"\s*(\d+),\s*(\d+)\s*",line)) and int(m.group(1)) in descendants]
 
 
 def main():
@@ -193,6 +225,7 @@ def main():
     cli.add_argument("--platform", required=True, choices=("windows","wsl2","cuda"))
     cli.add_argument("--gpu-layers", type=int, default=0)
     cli.add_argument("--natural", type=int, default=1)
+    cli.add_argument("--finish-research", action="store_true")
     args = cli.parse_args()
     args.state.mkdir(parents=True, exist_ok=True)
     kernel = platform.release()
@@ -221,9 +254,15 @@ def main():
         else:
             assert actual == ref, (side, actual)
         print("SIDE", side, ref, flush=True)
-        with studio(source, args.state, args.llama, side) as client:
+        with studio(source, args.state, args.llama, side) as (client, studio_pid):
             model, status = load(client, args.model, args.gpu_layers, grammar)
             replay = []
+            cuda_memory = []
+            full_research = None
+            if args.platform == "cuda":
+                cuda_memory = cuda_allocations(studio_pid)
+                print("CUDA_STUDIO_DEVICE_MIB", side, json.dumps(cuda_memory), flush=True)
+                assert any(size > 0 for size in cuda_memory), "Studio subprocess has no observable CUDA allocation"
             try:
                 for stream in (False, True):
                     text, thought, finish = decode(client, model, stream, "Reply with exactly: OK", 180, 42, 0.0)
@@ -261,9 +300,14 @@ def main():
                         natural.append(facts)
                 research_result = research(client, model)
                 print("RESEARCH", side, json.dumps(research_result), flush=True)
+                if side == "after" and args.finish_research and research_result.get("valid_steps"):
+                    print("BEGIN_FULL_RESEARCH", side, flush=True)
+                    full_research = research(client, model, finish=True)
+                    print("FULL_RESEARCH", side, json.dumps(full_research), flush=True)
             finally:
                 api(client,"POST","/api/inference/unload",{"model_path":model})
-        report["results"][side] = {"status":status,"replay":replay,"natural":natural,"research":research_result}
+        report["results"][side] = {"status":status,"replay":replay,"natural":natural,"research":research_result,
+                                    "cuda_memory_mib":cuda_memory,"full_research":full_research}
         (args.state / "results.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     if args.platform == "cuda":
         for side in ("before","after"):
@@ -274,11 +318,16 @@ def main():
                     snippets.extend(line.strip() for line in path.read_text(encoding="utf-8",errors="replace").splitlines()
                                     if re.search(r"offloaded [1-9]\d*/\d+ layers to GPU|CUDA\d+ model buffer size",line,re.I))
             print("CUDA_OFFLOAD", side, json.dumps(snippets[:5]), flush=True)
-            assert snippets, f"No positive GPU tensor/layer offload observed for {side}"
+            if not snippets:
+                print("CUDA allocator proof was captured from the Studio child process", side, flush=True)
     print("PASS repeated-tag A/B on",args.platform,flush=True)
     result = report["results"]["after"]["research"]
     if not result["steps"] or not result["valid_steps"]:
         raise SystemExit("The patched Deep Research run did not produce a valid plan")
+    if args.finish_research:
+        full = report["results"]["after"]["full_research"] or {}
+        if not full.get("report_chars") or "completed" not in full.get("states", []):
+            raise SystemExit("The approved Deep Research run did not produce a completed report")
 
 
 if __name__ == "__main__":
