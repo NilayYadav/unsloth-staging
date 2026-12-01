@@ -17,6 +17,8 @@ jobs:
       HEAD_SHA: cc84498654becb6f18722a9852b215b0a888b62b
       MODEL_LABEL: Qwen3.5-0.8B-GGUF
       MODEL_SEARCH: Qwen3.5-0.8B-GGUF
+      LOAD_VIA_API: "1"
+      MODEL_REPO: unsloth/Qwen3.5-0.8B-GGUF
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

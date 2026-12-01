@@ -40,21 +40,33 @@ def snap(tag):
 wait_js("return location.href.includes('/chat') && document.body.innerText.includes('Select model') || document.body.innerText.includes(" + json.dumps(model) + ")", 300)
 time.sleep(3)
 w.shot(f"{out}/00_launch.png")
-click_x("xpath", "//button[contains(normalize-space(.), 'Select model')]")
-time.sleep(3)
-end = time.time() + 600
-while time.time() < end:
-    try:
-        si = w.find("css selector", "input[placeholder^='Search on device']"); w.type(si, model); break
-    except Exception: time.sleep(2)
-time.sleep(3)
-wait_js("return !/Loading models/.test(document.body.innerText)", 900, 2)
-time.sleep(3); w.shot(f"{out}/01_picker.png")
-w.s("POST", "/actions", {"actions": [{"type": "pointer", "id": "m", "parameters": {"pointerType": "mouse"}, "actions": [{"type": "pointerMove", "x": 709, "y": 336, "origin": "viewport"}, {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]}]})
-time.sleep(15); w.shot(f"{out}/01c_hub.png")
-click_x("xpath", f"//*[@role='option' and starts-with(normalize-space(.), '{model}')]", 300, first=True)
-time.sleep(8); w.shot(f"{out}/01d_variants.png")
-click_x("xpath", "//*[(@role='option' or self::button) and starts-with(normalize-space(.), 'Q4_K_M')]", 420, first=True)
+if os.environ.get("LOAD_VIA_API") == "1":
+    import urllib.request
+    sec = open(os.path.expanduser("~/.unsloth/studio/auth/.desktop_secret")).read().strip()
+    def post(path, body, tok=None):
+        h = {"Content-Type": "application/json"}
+        if tok: h["Authorization"] = "Bearer " + tok
+        r = urllib.request.Request("http://127.0.0.1:8888" + path, data=json.dumps(body).encode(), headers=h, method="POST")
+        return json.loads(urllib.request.urlopen(r, timeout=1800).read())
+    tok = post("/api/auth/desktop-login", {"secret": sec})["access_token"]
+    post("/api/inference/load", {"model_path": os.environ.get("MODEL_REPO", "unsloth/Qwen3.5-4B-GGUF"), "gguf_variant": "Q4_K_M", "max_seq_length": 32768}, tok)
+    print("loaded via api", flush=True)
+else:
+    click_x("xpath", "//button[contains(normalize-space(.), 'Select model')]")
+    time.sleep(3)
+    end = time.time() + 600
+    while time.time() < end:
+        try:
+            si = w.find("css selector", "input[placeholder^='Search on device']"); w.type(si, model); break
+        except Exception: time.sleep(2)
+    time.sleep(3)
+    wait_js("return !/Loading models/.test(document.body.innerText)", 900, 2)
+    time.sleep(3); w.shot(f"{out}/01_picker.png")
+    w.s("POST", "/actions", {"actions": [{"type": "pointer", "id": "m", "parameters": {"pointerType": "mouse"}, "actions": [{"type": "pointerMove", "x": 709, "y": 336, "origin": "viewport"}, {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]}]})
+    time.sleep(15); w.shot(f"{out}/01c_hub.png")
+    click_x("xpath", f"//*[@role='option' and starts-with(normalize-space(.), '{model}')]", 300, first=True)
+    time.sleep(8); w.shot(f"{out}/01d_variants.png")
+    click_x("xpath", "//*[(@role='option' or self::button) and starts-with(normalize-space(.), 'Q4_K_M')]", 420, first=True)
 time.sleep(5)
 wait_js("return !!document.querySelector('[aria-label^=\"Model: " + model + "\"]') && !/Starting model|Loading model|Loading cached/.test(document.body.innerText)", 1200, 3)
 w.s("POST", "/actions", {"actions": [{"type": "key", "id": "kb", "actions": [{"type": "keyDown", "value": "\ue00c"}, {"type": "keyUp", "value": "\ue00c"}]}]})
