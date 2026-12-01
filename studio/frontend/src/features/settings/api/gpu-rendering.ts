@@ -22,7 +22,6 @@ export interface GpuRenderingStatus {
   cpuPainting?: boolean;
   /** WebKitGTK before 2.54, which composites with TextureMapper (Linux). Missing from older shells. */
   legacyCompositor?: boolean;
-  compositingOff?: boolean;
 }
 
 export async function loadGpuRendering(): Promise<GpuRenderingStatus> {
