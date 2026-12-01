@@ -340,8 +340,6 @@ export interface LoadModelResponse {
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
-  effective_n_batch?: number | null;
-  effective_n_ubatch?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
@@ -506,8 +504,6 @@ export interface InferenceStatusResponse {
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
-  effective_n_batch?: number | null;
-  effective_n_ubatch?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
