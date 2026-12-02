@@ -61,7 +61,7 @@ jobs:
         timeout-minutes: 40
         run: |
           cd /tmp/head && bash install.sh --local --no-torch
-          ~/.unsloth/studio/unsloth_studio/bin/python -c "from huggingface_hub import hf_hub_download as d; print(d("unsloth/Qwen3.5-4B-GGUF","Qwen3.5-4B-Q4_K_M.gguf"))"
+          ~/.unsloth/studio/unsloth_studio/bin/python -c "from huggingface_hub import hf_hub_download as d; print(d('unsloth/Qwen3.5-4B-GGUF','Qwen3.5-4B-Q4_K_M.gguf'))"
       - name: Run the long tool-call stream on both builds
         timeout-minutes: 150
         run: |
