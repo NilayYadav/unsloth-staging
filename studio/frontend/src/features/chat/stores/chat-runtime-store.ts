@@ -141,6 +141,10 @@ import {
   sanitizeThreadScopedSettings,
 } from "../utils/thread-scoped-settings";
 import {
+  chatEditedSamplingKeys,
+  setChatEditedSamplingKeys,
+} from "../utils/chat-edited-sampling-keys";
+import {
   chatModelLifecycleGate,
   type ModelLifecycleLease,
   type ModelLifecyclePhase,
@@ -1354,6 +1358,24 @@ function restoreThreadScopedParams(params: InferenceParams): InferenceParams {
     kept[key] = held;
   }
   return hasKeys(kept) ? { ...params, ...kept } : params;
+}
+
+/** Keys the open chat holds; an unedited value equal to `written` came from that writer. */
+export function chatSamplingKeys(
+  written: Partial<InferenceParams> = {},
+): RecommendedSamplingKey[] {
+  const threadId = useChatRuntimeStore.getState().activeThreadId;
+  const edited = threadId === null ? undefined : chatEditedSamplingKeys(threadId);
+  return RECOMMENDED_SAMPLING_KEYS.filter((key) => {
+    if (!isThreadScopedParamKey(key)) return false;
+    // A marker holds even before the chat's snapshot arrives.
+    if (edited?.has(key) === true) return true;
+    const value = firstSetThreadScopedValue(
+      heldThreadScopedParamValue(key),
+      threadScopedOverride(key),
+    );
+    return value !== undefined && !isSameThreadScopedValue(value, written[key]);
+  });
 }
 
 function withoutActiveThreadParams(
@@ -5374,6 +5396,20 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   setActivePresetSource: (activePresetSource, editedKey) => {
     let returnedToBuiltInDefault = false;
+    const threadId = get().activeThreadId;
+    const chatKey =
+      editedKey && threadId !== null && threadCapturesSampling() && isThreadScopedParamKey(editedKey)
+        ? editedKey
+        : undefined;
+    if (threadId !== null && threadCapturesSampling()) {
+      // Mirrors presetEditedKeysPatch: leaving `modified` ends every edit.
+      if (activePresetSource !== "modified") {
+        setChatEditedSamplingKeys(threadId, new Set());
+      } else if (chatKey) {
+        setChatEditedSamplingKeys(threadId, chatEditedSamplingKeys(threadId).add(chatKey));
+      }
+    }
+    const heldKey = chatKey ? undefined : editedKey;
     set((state) => {
       returnedToBuiltInDefault =
         activePresetSource === "builtin-default" &&
@@ -5384,12 +5420,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         activePresetSource,
         [
           ...state.presetEditedKeys,
-          ...(editedKey ? [editedKey] : []),
+          ...(heldKey ? [heldKey] : []),
         ],
       );
       saveSettingsPatch({
         activePresetSource,
-        presetEditedKeys: presetEditedKeysPatch(activePresetSource, editedKey),
+        presetEditedKeys: presetEditedKeysPatch(activePresetSource, heldKey),
       });
       return { activePresetSource, presetEditedKeys };
     });
@@ -5400,7 +5436,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       );
     }
   },
-  releasePresetEditedKeys: (keys) =>
+  releasePresetEditedKeys: (keys) => {
+    const threadId = get().activeThreadId;
+    if (threadId !== null && threadCapturesSampling()) {
+      const edited = chatEditedSamplingKeys(threadId);
+      for (const key of keys) edited.delete(key);
+      setChatEditedSamplingKeys(threadId, edited);
+    }
     set((state) => {
       if (getPresetSource(state.activePreset) === "custom") return state;
       const released = state.presetEditedKeys.filter((key) => keys.includes(key));
@@ -5411,7 +5453,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           (key) => !keys.includes(key),
         ),
       };
-    }),
+    });
+  },
   setModels: (models) => set({ models }),
   setLoras: (loras) => set({ loras, loraInventorySettled: true }),
   setThreadRunning: (threadId, running, options) =>
