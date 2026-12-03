@@ -17,6 +17,8 @@ import platform
 import shutil
 import sqlite3
 import stat
+import subprocess
+import sys
 import uuid
 import time
 from pathlib import Path
@@ -526,6 +528,123 @@ def _keep_sandbox(env, on = True):
     from routes import chat_history
     patch = chat_history.ChatProjectPatch(sandboxWorkingFolder = on)
     return chat_history.patch_project("p1", patch, current_subject = "u")
+
+
+@pytest.mark.parametrize("kind", ["terminal", "python"])
+@pytest.mark.parametrize("isolated", [False, True], ids = ["default", "os-sandbox"])
+def test_tool_temps_are_cleaned_outside_the_chosen_git_repo(env, kind, isolated):
+    from core.inference import os_sandbox
+
+    if kind == "terminal" and sys.platform == "win32":
+        pytest.skip("the Terminal command uses a POSIX shell")
+    if not shutil.which("git"):
+        pytest.skip("requires git")
+    if isolated:
+        capability = os_sandbox.capability_snapshot(
+            execution_kind = kind,
+            selected_executable = sys.executable if kind == "python" else shutil.which("bash"),
+        )
+        if not capability.available:
+            pytest.skip(capability.reason)
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(env.repo), *args], text = True)
+
+    git("init", "-q")
+    git("add", "main.py")
+    before = git("status", "--porcelain")
+    _use_repo(env)
+    assert env.tools._get_workdir("project-p1") == str(env.repo.resolve())
+    if isolated:
+        studio_db.update_chat_project("p1", {"sandboxWorkingFolder": True})
+
+    if kind == "terminal":
+        args = {"command": 'mktemp "$TMPDIR/build.XXXXXXXXXX"'}
+    else:
+        args = {
+            "code": "from pathlib import Path\n"
+            "from tempfile import mkdtemp\n"
+            "scratch = Path(mkdtemp(prefix='TemporaryDirectory.'))\n"
+            "(scratch / '.keep-directory').touch()\n"
+            "print(scratch)"
+        }
+    result = env.tools.execute_tool(kind, args, session_id = "project-p1")
+    assert result and not result.startswith("Execution error"), result
+    scratch = Path(result.splitlines()[0])
+    assert scratch.is_absolute()
+    assert env.repo.resolve() not in scratch.resolve().parents
+    assert not scratch.exists()
+    assert "__FILES__" not in result
+    assert not (env.repo / "unsloth-tmp").exists()
+    assert git("status", "--porcelain") == before
+    record = env.tools._last_tool_execution_record
+    assert record.os_isolation == isolated
+    assert record.cleanup_status == "complete"
+
+
+def test_bypass_scratch_is_per_call_and_preserves_a_legacy_folder(env):
+    _use_repo(env)
+    legacy = env.repo / "unsloth-tmp"
+    legacy.mkdir()
+    existing = legacy / "keep.txt"
+    existing.write_text("existing project file")
+
+    args = {"code": "import tempfile\nprint(tempfile.mkdtemp())"}
+    paths = []
+    for _ in range(2):
+        result = env.tools.execute_tool(
+            "python", args, session_id = "project-p1", disable_sandbox = True
+        )
+        path = Path(result.strip())
+        assert path.is_absolute(), result
+        assert env.repo.resolve() not in path.resolve().parents
+        assert not path.exists()
+        paths.append(path)
+    assert paths[0] != paths[1]
+    assert list(legacy.iterdir()) == [existing]
+    assert existing.read_text() == "existing project file"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "AF_UNIX socket paths are POSIX only")
+def test_project_tool_scratch_leaves_room_for_unix_sockets(env, monkeypatch, tmp_path):
+    long_root = tmp_path / ("t" * max(1, 90 - len(str(tmp_path))))
+    long_root.mkdir()
+    monkeypatch.setattr(env.tools, "tmp_root", lambda: long_root)
+    _use_repo(env)
+    code = (
+        "import multiprocessing, tempfile\n"
+        "if __name__ == '__main__':\n"
+        "    with multiprocessing.Manager() as manager:\n"
+        "        print('manager', manager.list([1])[0])\n"
+        "    print(tempfile.gettempdir())\n"
+    )
+    for disable_sandbox in (False, True):
+        result = env.tools.execute_tool(
+            "python", {"code": code}, session_id = "project-p1", disable_sandbox = disable_sandbox
+        )
+        assert "manager 1" in result, result
+        scratch = Path(result.strip().splitlines()[-1])
+        assert env.repo.resolve() not in scratch.resolve().parents
+
+
+def test_project_tool_scratch_is_removed_if_preparation_fails(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    _use_repo(env)
+    paths = []
+
+    def refuse(plan, **_):
+        scratch = Path(plan.env["TMPDIR"])
+        assert scratch.is_dir()
+        assert scratch == Path(plan.env["TEMP"]) == Path(plan.env["TMP"])
+        paths.append(scratch)
+        raise os_sandbox.SandboxBuildError("test launch refused")
+
+    monkeypatch.setattr(env.tools, "_prepare_tool_launch", refuse)
+    result = env.tools.execute_tool("python", {"code": "print(1)"}, session_id = "project-p1")
+    assert "test launch refused" in result
+    assert len(paths) == 1 and not paths[0].exists()
+    assert not (env.repo / "unsloth-tmp").exists()
 
 
 def test_the_folder_sandbox_setting_is_off_by_default_and_persists(env):
