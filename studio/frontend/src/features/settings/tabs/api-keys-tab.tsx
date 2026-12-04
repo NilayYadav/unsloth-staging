@@ -35,7 +35,6 @@ import {
 } from "../components/api-key-row";
 import { CreateKeyForm } from "../components/create-key-form";
 import { KeyRevealCard } from "../components/key-reveal-card";
-import { CorsOriginsLink } from "../components/cors-origins-link";
 import { KeylessApiAccessLink } from "../components/keyless-api-access-link";
 import { ModelAliasesSection } from "../components/model-aliases-section";
 import { ModelAutoSwitchSection } from "../components/model-auto-switch-section";
@@ -310,7 +309,6 @@ export function ApiKeysTab() {
       <SettingsSection title="Access & monitoring">
         {isOwner ? <UnslothStudioMcpRow /> : null}
         {isOwner ? <KeylessApiAccessLink /> : null}
-        {isOwner ? <CorsOriginsLink /> : null}
         <MonitorLink hideHeading={true} />
       </SettingsSection>
 

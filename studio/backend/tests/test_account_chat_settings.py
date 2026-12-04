@@ -392,7 +392,6 @@ OWNER_PATHS = [
         "/lan-access/addresses": ("PUT",),
         "/preview-sharing": ("GET", "PUT"),
         "/keyless-api-access": ("GET", "PUT"),
-        "/cors-origins": ("GET", "PATCH"),
         "/debug/logs/sources": ("GET",),
         "/debug/logs": ("GET",),
     }.items()
