@@ -1,0 +1,159 @@
+name: "PR 21390 desktop window on Windows (head)"
+
+on:
+  push:
+    branches:
+      - "pr-21390-desk-ci"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: "Real Desktop window, windows-latest (head)"
+    runs-on: windows-latest
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    env:
+      UNSLOTH_DISABLE_UPDATE_CHECK: '1'
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: '1'
+      PROBE_ARM: "head"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: Restore a Desktop binary already built from this exact tree
+        id: exe
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: studio/src-tauri/target/debug/unsloth-studio.exe
+          key: desk-exe-v1-${{ hashFiles('studio/src-tauri/**', 'studio/frontend/**', 'studio/package-lock.json') }}
+
+      - name: Desktop resolution 1920x1080
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "resolution unchanged: $($_.Exception.Message)" }
+          Add-Type -AssemblyName System.Windows.Forms
+          Write-Host "screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+
+      - name: Pre-install Windows tweaks (Defender exclusions)
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Write-Host "node $(node -v) npm $(npm -v)"
+          foreach ($p in @(
+            "$env:USERPROFILE\.unsloth",
+            "$env:USERPROFILE\AppData\Local\uv",
+            "$env:GITHUB_WORKSPACE\studio\frontend\node_modules",
+            "$env:GITHUB_WORKSPACE\studio\frontend\dist",
+            "$env:GITHUB_WORKSPACE\studio\src-tauri\target"
+          )) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop; Write-Host "Defender exclusion added: $p" }
+            catch { Write-Host "Defender exclusion skipped ($($_.Exception.Message)): $p" }
+          }
+
+      - name: Restore the uv download cache
+        id: uv-cache
+        uses: ./.github/actions/uv-cache-restore
+
+      - name: Install the backend the Desktop app manages (install.ps1 --local --no-torch)
+        shell: pwsh
+        timeout-minutes: 40
+        run: |
+          New-Item -ItemType Directory -Force -Path logs | Out-Null
+          Remove-Item Env:UNSLOTH_STUDIO_HOME -ErrorAction SilentlyContinue
+          $child = '$ErrorActionPreference = ''Stop''; $ProgressPreference = ''SilentlyContinue''; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          pwsh -NoProfile -ExecutionPolicy Bypass -Command $child 2>&1 |
+            Tee-Object -FilePath logs/install.log |
+            ForEach-Object { '[{0,4:N0}s] {1}' -f $sw.Elapsed.TotalSeconds, $_ }
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited with code $LASTEXITCODE" }
+
+      - name: Save the uv download cache
+        uses: ./.github/actions/uv-cache-save
+        with:
+          cache-hit: ${{ steps.uv-cache.outputs.cache-hit }}
+          key: ${{ steps.uv-cache.outputs.key }}
+          save: 'false'
+
+      - name: The managed install is this checkout
+        shell: pwsh
+        run: |
+          $cli = Join-Path $env:USERPROFILE '.unsloth\studio\unsloth_studio\Scripts\unsloth.exe'
+          if (-not (Test-Path $cli)) { throw "no managed CLI at $cli" }
+          $has = Test-Path (Join-Path $env:GITHUB_WORKSPACE 'studio\backend\utils\cors_settings.py')
+          Write-Host "checkout has studio/backend/utils/cors_settings.py: $has (arm head)"
+          Write-Host "checkout has frontend cors-origins-section.tsx: $(Test-Path (Join-Path $env:GITHUB_WORKSPACE 'studio\frontend\src\features\settings\components\cors-origins-section.tsx'))"
+          exit 0
+
+      - name: Build Unsloth Desktop from this checkout (tauri build --debug --no-bundle, unsigned)
+        if: steps.exe.outputs.cache-hit != 'true'
+        timeout-minutes: 60
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ''
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          set -euo pipefail
+          python scripts/lockfile_supply_chain_audit.py
+          npm ci --prefix studio --no-fund --no-audit
+          out="$(npx --prefix studio tauri --version)"; echo "$out"
+          (cd studio/frontend && npm ci --no-fund --no-audit)
+          rustc --version; cargo --version
+          npx --prefix studio tauri build --debug --no-bundle
+          test -f studio/frontend/dist/index.html
+
+      - name: Save the Desktop binary
+        if: steps.exe.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: studio/src-tauri/target/debug/unsloth-studio.exe
+          key: ${{ steps.exe.outputs.cache-primary-key }}
+
+      - name: Desktop binary
+        run: |
+          set -euo pipefail
+          BIN=studio/src-tauri/target/debug/unsloth-studio.exe
+          test -f "$BIN"
+          ls -la "$BIN"
+          sha256sum "$BIN"
+          echo "built in this run: ${{ steps.exe.outputs.cache-hit != 'true' }} (cache key ${{ steps.exe.outputs.cache-primary-key }})"
+          git log -1 --format='checkout %H %s'
+
+      - name: Probe dependencies (Playwright Chromium, psutil)
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet 'playwright>=1.45,<2' psutil pillow
+          python -m playwright install chromium
+
+      - name: Drive the real Desktop window
+        timeout-minutes: 45
+        run: |
+          python .github/scripts/pr21390_desktop_probe.py \
+            --exe studio/src-tauri/target/debug/unsloth-studio.exe --out desktop-artifacts
+
+      - name: Upload screenshots and results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: desktop-windows-head
+          path: |
+            desktop-artifacts/*.png
+            desktop-artifacts/desktop-results.json
+            desktop-artifacts/tauri-log-excerpt.txt
+          if-no-files-found: warn
+          retention-days: 7
