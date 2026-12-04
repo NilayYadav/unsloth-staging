@@ -276,6 +276,14 @@ def cdp_up() -> bool:
         return False
 
 
+def cdp_targets() -> list:
+    try:
+        with urllib.request.urlopen(CDP + "/json/list", timeout = 3) as r:
+            return [t.get("url", "") for t in json.loads(r.read()) if t.get("type") == "page"]
+    except Exception:
+        return []
+
+
 def webview_diagnostics() -> str:
     lines = []
     pids = []
@@ -419,19 +427,31 @@ class Desktop:
             time.sleep(1)
         setup_fail("WebView2 never opened the remote debugging port\n" + webview_diagnostics())
 
-    def attach(self, timeout_s: int = 120) -> None:
-        self.browser = self.pw.chromium.connect_over_cdp(CDP)
+    def attach(self, timeout_s: int = 240) -> None:
         end = time.time() + timeout_s
+        urls: list = []
         while time.time() < end:
+            if not self.alive():
+                setup_fail(f"desktop app exited with {self.proc.returncode} before its page loaded")
+            urls = cdp_targets()
+            if not any(u.startswith(DESKTOP_ORIGIN) for u in urls):
+                time.sleep(1)
+                continue
+            # A fresh connection each try: a target that navigated away from about:blank is not always updated in place.
+            self.browser = self.pw.chromium.connect_over_cdp(CDP)
             for context in self.browser.contexts:
                 for page in context.pages:
-                    if page.url.startswith(DESKTOP_ORIGIN) or page.url.startswith("tauri://"):
+                    if page.url.startswith(DESKTOP_ORIGIN):
                         self.page = page
                         page.set_default_timeout(15000)
                         return
-            time.sleep(1)
-        urls = [p.url for c in self.browser.contexts for p in c.pages]
-        setup_fail(f"no Desktop webview page found over CDP (pages: {urls})")
+            try:
+                self.browser.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.browser = None
+            time.sleep(2)
+        setup_fail(f"no Desktop webview page found over CDP (targets: {urls})")
 
     def wait_backend(self, timeout_s: int = 900) -> None:
         end = time.time() + timeout_s
