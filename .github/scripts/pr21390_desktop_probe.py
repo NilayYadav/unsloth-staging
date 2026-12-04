@@ -19,7 +19,14 @@ from pathlib import Path
 import psutil
 from playwright.sync_api import sync_playwright
 
-CDP_PORT = 9222
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+CDP_PORT = _free_port()
 CDP = f"http://127.0.0.1:{CDP_PORT}"
 O1 = "http://localhost:3000"
 O2 = "http://localhost:3001"
@@ -269,6 +276,75 @@ def cdp_up() -> bool:
         return False
 
 
+def webview_diagnostics() -> str:
+    lines = []
+    pids = []
+    for p in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            if p.info["name"] != "msedgewebview2.exe":
+                continue
+            cmd = " ".join(p.info["cmdline"] or [])
+        except (psutil.Error, OSError):
+            continue
+        pids.append(p.info["pid"])
+        if "--type=" not in cmd:
+            lines.append(f"browser pid={p.info['pid']}: {cmd[:900]}")
+    try:
+        ports = sorted(
+            {
+                (c.pid, c.laddr.ip, c.laddr.port)
+                for c in psutil.net_connections(kind = "tcp")
+                if c.status == psutil.CONN_LISTEN and c.pid in pids
+            }
+        )
+        lines.append(f"webview listening sockets: {ports}")
+    except (psutil.Error, OSError) as e:
+        lines.append(f"listening sockets unavailable: {e}")
+    for root in (os.environ.get("LOCALAPPDATA", ""), os.environ.get("APPDATA", "")):
+        f = Path(root) / "ai.unsloth.studio" / "EBWebView" / "DevToolsActivePort"
+        if root and f.is_file():
+            lines.append(f"{f}: {f.read_text('utf-8', 'replace').split()[:1]}")
+    return "\n".join(lines) or "no msedgewebview2.exe process"
+
+
+POLICY_KEY = r"HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+
+
+def set_webview_policy() -> None:
+    """WebView2 158 ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS here; its per-app machine policy is honoured."""
+    r = subprocess.run(
+        [
+            "reg",
+            "add",
+            POLICY_KEY,
+            "/v",
+            "unsloth-studio.exe",
+            "/t",
+            "REG_SZ",
+            "/d",
+            f"--remote-debugging-port={CDP_PORT}",
+            "/f",
+        ],
+        capture_output = True,
+        text = True,
+        check = False,
+    )
+    if r.returncode != 0:
+        setup_fail(
+            "could not set the WebView2 AdditionalBrowserArguments policy: "
+            + (r.stdout + r.stderr)[:200]
+        )
+
+
+def clear_webview_policy() -> None:
+    subprocess.run(
+        ["reg", "delete", POLICY_KEY, "/v", "unsloth-studio.exe", "/f"],
+        stdout = subprocess.DEVNULL,
+        stderr = subprocess.DEVNULL,
+        check = False,
+    )
+
+
 def tauri_log() -> Path:
     return Path.home() / ".unsloth" / "studio" / "tauri.log"
 
@@ -305,7 +381,7 @@ class Desktop:
             "UNSLOTH_DESKTOP_PORT",
         ):
             env.pop(name, None)
-        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={CDP_PORT}"
+        set_webview_policy()
         if cdp_up():
             setup_fail("CDP port already open before launch (a previous WebView2 is still alive)")
         if backend_procs():
@@ -330,7 +406,7 @@ class Desktop:
     def alive(self) -> bool:
         return self.proc.poll() is None
 
-    def wait_cdp(self, timeout_s: int = 180) -> None:
+    def wait_cdp(self, timeout_s: int = 120) -> None:
         end = time.time() + timeout_s
         while time.time() < end:
             if not self.alive():
@@ -338,9 +414,10 @@ class Desktop:
                     f"desktop app exited with {self.proc.returncode} before its webview opened"
                 )
             if cdp_up():
+                print("WEBVIEW " + webview_diagnostics(), flush = True)
                 return
             time.sleep(1)
-        setup_fail("WebView2 never opened the remote debugging port")
+        setup_fail("WebView2 never opened the remote debugging port\n" + webview_diagnostics())
 
     def attach(self, timeout_s: int = 120) -> None:
         self.browser = self.pw.chromium.connect_over_cdp(CDP)
@@ -1096,6 +1173,7 @@ def main() -> int:
     finally:
         if app is not None:
             app.kill()
+        clear_webview_policy()
 
     excerpt = tauri_log_lines(
         r"desktop_preflight completed|Desktop auth:|start_managed_server spawned", 0
