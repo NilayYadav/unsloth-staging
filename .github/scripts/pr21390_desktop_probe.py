@@ -307,26 +307,42 @@ def webview_diagnostics() -> str:
     return "\n".join(lines) or "no msedgewebview2.exe process"
 
 
+POLICY_KEY = r"HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+
+
 def set_webview_policy() -> None:
-    """Same switch as the environment variable, through WebView2's documented per-app policy."""
-    for hive in ("HKCU",):
-        subprocess.run(
-            [
-                "reg",
-                "add",
-                hive + r"\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments",
-                "/v",
-                "unsloth-studio.exe",
-                "/t",
-                "REG_SZ",
-                "/d",
-                f"--remote-debugging-port={CDP_PORT}",
-                "/f",
-            ],
-            stdout = subprocess.DEVNULL,
-            stderr = subprocess.DEVNULL,
-            check = False,
+    """WebView2 158 ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS here; its per-app machine policy is honoured."""
+    r = subprocess.run(
+        [
+            "reg",
+            "add",
+            POLICY_KEY,
+            "/v",
+            "unsloth-studio.exe",
+            "/t",
+            "REG_SZ",
+            "/d",
+            f"--remote-debugging-port={CDP_PORT}",
+            "/f",
+        ],
+        capture_output = True,
+        text = True,
+        check = False,
+    )
+    if r.returncode != 0:
+        setup_fail(
+            "could not set the WebView2 AdditionalBrowserArguments policy: "
+            + (r.stdout + r.stderr)[:200]
         )
+
+
+def clear_webview_policy() -> None:
+    subprocess.run(
+        ["reg", "delete", POLICY_KEY, "/v", "unsloth-studio.exe", "/f"],
+        stdout = subprocess.DEVNULL,
+        stderr = subprocess.DEVNULL,
+        check = False,
+    )
 
 
 def tauri_log() -> Path:
@@ -365,7 +381,6 @@ class Desktop:
             "UNSLOTH_DESKTOP_PORT",
         ):
             env.pop(name, None)
-        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={CDP_PORT}"
         set_webview_policy()
         if cdp_up():
             setup_fail("CDP port already open before launch (a previous WebView2 is still alive)")
@@ -1158,6 +1173,7 @@ def main() -> int:
     finally:
         if app is not None:
             app.kill()
+        clear_webview_policy()
 
     excerpt = tauri_log_lines(
         r"desktop_preflight completed|Desktop auth:|start_managed_server spawned", 0
