@@ -17,7 +17,7 @@ jobs:
   repro:
     name: "Targeted repro"
     runs-on: "windows-latest"
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -36,6 +36,26 @@ jobs:
         run: |
           python -m pip install -q uv
           uv pip install --system -q -r studio/backend/requirements/studio.txt httpx 'numpy<3'
+      - name: "Install the pinned Microsoft MXC runtime"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          Write-Host "Windows: $($cv.ProductName) build $($cv.CurrentBuildNumber).$($cv.UBR)"
+          $studioHome = Join-Path $env:RUNNER_TEMP 'studio-home'
+          $dir = Join-Path $studioHome "mxc-runtime\windows-x86_64"
+          $env:UNSLOTH_STUDIO_HOME = $studioHome
+          python studio/install_mxc_prebuilt.py --install-dir $dir
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (Test-Path -LiteralPath (Join-Path $dir 'wxc-host-prep.exe')) {
+            python studio/install_mxc_prebuilt.py --install-dir $dir --prepare-host
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            $legacy = python -c "import sys; sys.path.insert(0, 'studio'); from backend.core.inference import mxc_runtime; print(mxc_runtime.LEGACY_PIN.version)"
+            "UNSLOTH_MXC_PIN=$legacy" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            'UNSLOTH_MXC_ALLOW_DACL_FALLBACK=1' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "MXC $legacy with the AppContainer tier"
+          }
+          "UNSLOTH_MXC_NATIVE_PACKAGE=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: "Tools writing to a folder outside the project"
         shell: bash
         run: |
