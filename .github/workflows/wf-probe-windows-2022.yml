@@ -1,0 +1,51 @@
+name: "wf-probe windows-2022"
+
+on:
+  push:
+    branches:
+      - "pr-20904-winrepro-ci"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: "Targeted repro"
+    runs-on: "windows-2022"
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: "Make folders and virtual disks"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          New-Item -ItemType Directory -Force C:\wfprobe\repo, C:\wfvhd, "$env:USERPROFILE\Documents\wfrepo" | Out-Null
+          foreach ($d in @(@('ntfs','V',300),@('exfat','W',300),@('fat32','Y',300),@('refs','R',4000))) {
+            $fs,$l,$mb = $d
+            "create vdisk file=C:\wfvhd\$fs.vhdx maximum=$mb type=expandable`nattach vdisk`ncreate partition primary`nformat fs=$fs quick`nassign letter=$l" | Set-Content C:\wfvhd\mk-$fs.txt
+            diskpart /s C:\wfvhd\mk-$fs.txt | Out-Null
+            if (Test-Path "${l}:\") { New-Item -ItemType Directory -Force "${l}:\repo" | Out-Null }
+          }
+          Get-ComputerInfo -Property OsName,OsVersion,OsBuildNumber | Format-List
+          exit 0
+      - name: "Folder IDs across Python builds"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          python -m pip install -q uv
+          $paths = @('C:\wfprobe\repo', "$env:USERPROFILE\Documents\wfrepo", 'D:\a', 'V:\repo', 'W:\repo', 'Y:\repo', 'R:\repo')
+          foreach ($v in @('3.10','3.11','3.12.0','3.12.4','3.12.10','3.13.0','3.13.1','3.13.3','3.13.5','3.13.7','3.13.9','3.13.11','3.13','3.14.0','3.14')) {
+            uv run --no-project --python $v python .github/scripts/wf_ids.py "uv-$v" @paths 2>&1 | Select-String -Pattern '^IDS' | ForEach-Object { $_.Line }
+          }
+          python .github/scripts/wf_ids.py 'actions-setup-python' @paths
+          exit 0
