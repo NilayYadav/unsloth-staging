@@ -25,65 +25,41 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: "3.13"
-      - name: "Create folders, links, drives and VHDs"
+      - name: "Fetch release tags"
         shell: pwsh
         run: |
-          $ErrorActionPreference='Continue'
-          New-Item -ItemType Directory -Force C:\wfprobe\real\repo, C:\wfvhd | Out-Null
-          Set-Content C:\wfprobe\real\repo\main.py "print('hi')"
-          cmd /c mklink /J C:\wfprobe\junc C:\wfprobe\real
-          cmd /c mklink /D C:\wfprobe\symd C:\wfprobe\real
-          subst X: C:\wfprobe\real
-          net share wfshare=C:\wfprobe\real /grant:everyone,full
-          net use Z: \\localhost\wfshare
-          foreach ($d in @(@('ntfs','V',300),@('exfat','W',300),@('fat32','Y',300),@('refs','R',4000))) {
-            $fs,$l,$mb = $d
-            "create vdisk file=C:\wfvhd\$fs.vhdx maximum=$mb type=expandable`nattach vdisk`ncreate partition primary`nformat fs=$fs quick`nassign letter=$l" | Set-Content C:\wfvhd\mk-$fs.txt
-            diskpart /s C:\wfvhd\mk-$fs.txt | Select-Object -Last 4
-            if (Test-Path "${l}:\") { New-Item -ItemType Directory -Force "${l}:\repo" | Out-Null; Set-Content "${l}:\repo\main.py" 'x' }
-          }
-          Get-Volume | Format-Table DriveLetter,FileSystemType,Size -AutoSize
-          exit 0
+          git fetch --quiet --depth 1 https://github.com/unslothai/unsloth refs/tags/v0.1.917-beta:refs/tags/v0.1.917-beta refs/tags/v0.1.926-beta:refs/tags/v0.1.926-beta refs/tags/v0.1.929-beta:refs/tags/v0.1.929-beta
+          foreach ($t in @('v0.1.917-beta','v0.1.926-beta','v0.1.929-beta')) { git worktree add --quiet --detach C:\src\$t $t }
+          Get-ChildItem C:\src | Select-Object Name
       - name: "Install backend deps"
         shell: pwsh
         run: |
           python -m pip install -q uv
           uv pip install --system -q -r studio/backend/requirements/studio.txt httpx 'numpy<3'
-          Write-Host "deps exit=$LASTEXITCODE"
-          exit 0
-      - name: "Raw stat across Python versions (before)"
-        shell: pwsh
-        run: |
-          foreach ($v in @('3.11','3.12','3.13.0','3.13','3.14')) { uv run --no-project --python $v python .github/scripts/wf_probe.py raw before }
-          exit 0
-      - name: "Pick every folder with the real backend code"
-        shell: pwsh
-        run: |
-          python .github/scripts/wf_probe.py backend pick
-      - name: "Check in a new process"
-        shell: pwsh
-        run: |
-          python .github/scripts/wf_probe.py backend new-process
-      - name: "Edit files inside each folder, then check"
-        shell: pwsh
-        run: |
-          foreach ($p in @('C:\wfprobe\real\repo','V:\repo','W:\repo','Y:\repo','R:\repo')) { if (Test-Path $p) { 1..40 | ForEach-Object { Set-Content "$p\f$_.txt" 'x' }; New-Item -ItemType Directory -Force "$p\sub" | Out-Null; Remove-Item "$p\f1.txt" } }
-          python .github/scripts/wf_probe.py backend after-file-edits
-      - name: "Disconnect and reconnect subst, network drive and VHDs, then check"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: "Upgrade paths with real tool calls"
         shell: pwsh
         run: |
           $ErrorActionPreference='Continue'
-          subst X: /D; net use Z: /delete /y
-          foreach ($fs in @('ntfs','exfat','fat32','refs')) { if (Test-Path C:\wfvhd\$fs.vhdx) { "select vdisk file=C:\wfvhd\$fs.vhdx`ndetach vdisk" | Set-Content C:\wfvhd\d.txt; diskpart /s C:\wfvhd\d.txt | Select-Object -Last 1 } }
-          python .github/scripts/wf_probe.py backend while-disconnected
-          subst X: C:\wfprobe\real; net use Z: \\localhost\wfshare
-          foreach ($fs in @('refs','fat32','exfat','ntfs')) { if (Test-Path C:\wfvhd\$fs.vhdx) { "select vdisk file=C:\wfvhd\$fs.vhdx`nattach vdisk" | Set-Content C:\wfvhd\a.txt; diskpart /s C:\wfvhd\a.txt | Select-Object -Last 1 } }
-          Start-Sleep 5
-          Get-Volume | Format-Table DriveLetter,FileSystemType -AutoSize
-          python .github/scripts/wf_probe.py backend after-reconnect
-          exit 0
-      - name: "Raw stat across Python versions (after)"
-        shell: pwsh
-        run: |
-          foreach ($v in @('3.11','3.12','3.13.0','3.13','3.14')) { uv run --no-project --python $v python .github/scripts/wf_probe.py raw after }
+          $probe = "$PWD\.github\scripts\wf_upgrade.py"
+          $head = "$PWD\studio\backend"
+          $pairs = @(@('v0.1.926-beta','v0.1.929-beta'), @('v0.1.926-beta','HEAD'), @('v0.1.929-beta','HEAD'), @('v0.1.917-beta','v0.1.929-beta'), @('v0.1.929-beta','v0.1.929-beta'))
+          $i = 0
+          foreach ($p in $pairs) {
+            $i++
+            foreach ($loc in @('C:\wfup','Documents')) {
+              $homeDir = "C:\wfhome\$i-$loc".Replace(':','')
+              $homeDir = "C:\wfhome\run$i" + ($(if ($loc -eq 'Documents') {'d'} else {'c'}))
+              $repo = if ($loc -eq 'Documents') { "$env:USERPROFILE\Documents\wfrepo$i" } else { "C:\wfup\r$i\repo" }
+              $n = 0
+              foreach ($ref in $p) {
+                $n++
+                $dir = if ($ref -eq 'HEAD') { $head } else { "C:\src\$ref\studio\backend" }
+                $phase = if ($n -eq 1) { 'pick' } else { 'check' }
+                Push-Location $dir
+                python $probe $phase "$($p[0])->$($p[1])/$loc/$phase@$ref" $homeDir $repo 2>&1 | Select-String -Pattern '^UPG|Traceback|Error' | ForEach-Object { $_.Line }
+                Pop-Location
+              }
+            }
+          }
           exit 0
