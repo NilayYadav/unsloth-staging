@@ -26,8 +26,11 @@ print(
     f"UPG {label} folder={proj.get('workingFolder')} saved={proj.get('workingFolderIdentity')} status={status} "
     f"available={studio_db.available_project_working_folder(proj)} workdir={tools._get_workdir('project-' + pid)}"
 )
-py = f"py_{label}.txt"
-term = f"term_{label}.txt"
+import re
+
+safe = re.sub(r"[^A-Za-z0-9]+", "_", label)
+py = f"py_{safe}.txt"
+term = f"term_{safe}.txt"
 for name, args in (
     ("python", {"code": f"import os\nopen({py!r}, 'w').write('x')\nprint('cwd', os.getcwd())"}),
     ("terminal", {"command": f"echo x > {term} && cd"}),
