@@ -80,6 +80,7 @@ jobs:
       - name: "Start v0.1.929, check the folder"
         shell: pwsh
         run: |
+          Remove-Item Env:UNSLOTH_STUDIO_PASSWORD -ErrorAction SilentlyContinue
           $u = "$env:USERPROFILE\.unsloth\studio\bin\unsloth.exe"
           & "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe" -c "import sys; print('VENV python', sys.version.split()[0])"
           & $u --version
