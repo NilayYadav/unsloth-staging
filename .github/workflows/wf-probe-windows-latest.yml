@@ -1,0 +1,89 @@
+name: "wf-probe windows-latest"
+
+on:
+  push:
+    branches:
+      - "pr-20904-winrepro-ci"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: "Targeted repro"
+    runs-on: "windows-latest"
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: "Check out v0.1.926 and v0.1.929"
+        shell: pwsh
+        run: |
+          git fetch --quiet --depth 1 https://github.com/unslothai/unsloth refs/tags/v0.1.926-beta:refs/tags/v0.1.926-beta refs/tags/v0.1.929-beta:refs/tags/v0.1.929-beta
+          git worktree add --quiet --detach C:\v926 v0.1.926-beta
+          git worktree add --quiet --detach C:\v929 v0.1.929-beta
+          $pw = [guid]::NewGuid().ToString('N')
+          "UNSLOTH_STUDIO_PASSWORD=$pw" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "UNSLOTH_STUDIO_PASSWORD_SAVED=$pw" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "::add-mask::$pw"
+      - name: Restore the uv download cache
+        id: uv-cache
+        uses: ./.github/actions/uv-cache-restore
+      - name: "Install v0.1.926 with the real installer"
+        timeout-minutes: 40
+        shell: pwsh
+        run: |
+          Set-Location C:\v926
+          $child = '$ErrorActionPreference = ''Stop''; $ProgressPreference = ''SilentlyContinue''; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
+          pwsh -NoProfile -ExecutionPolicy Bypass -Command $child *> C:\install926.log
+          Write-Host "install exit=$LASTEXITCODE"; Get-Content C:\install926.log -Tail 5
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: "Start v0.1.926, pick a Desktop folder"
+        shell: pwsh
+        run: |
+          $u = "$env:USERPROFILE\.unsloth\studio\bin\unsloth.exe"
+          & "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe" -c "import sys; print('VENV python', sys.version.split()[0])"
+          $p = Start-Process -FilePath $u -ArgumentList 'studio','-H','127.0.0.1','-p','18891' -PassThru -RedirectStandardOutput C:\s1.log -RedirectStandardError C:\s1.err
+          $ok=$false; foreach ($i in 1..90) { try { Invoke-RestMethod http://127.0.0.1:18891/api/health | Out-Null; $ok=$true; break } catch { Start-Sleep 2 } }
+          if (-not $ok) { Get-Content C:\s1.log,C:\s1.err -Tail 30; exit 1 }
+          & .github/scripts/wf_api.ps1 pick $env:UNSLOTH_STUDIO_PASSWORD_SAVED
+          Get-Process | Where-Object { $_.Path -like "$env:USERPROFILE\.unsloth\*" } | Stop-Process -Force
+          Start-Sleep 5
+      - name: "Update to v0.1.929 with the real installer"
+        timeout-minutes: 40
+        shell: pwsh
+        run: |
+          Set-Location C:\v929
+          Remove-Item Env:UNSLOTH_STUDIO_PASSWORD
+          $child = '$ErrorActionPreference = ''Stop''; $ProgressPreference = ''SilentlyContinue''; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
+          pwsh -NoProfile -ExecutionPolicy Bypass -Command $child *> C:\install929.log
+          Write-Host "install exit=$LASTEXITCODE"; Get-Content C:\install929.log -Tail 5
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Save the uv download cache
+        uses: ./.github/actions/uv-cache-save
+        with:
+          cache-hit: ${{ steps.uv-cache.outputs.cache-hit }}
+          key: ${{ steps.uv-cache.outputs.key }}
+          save: 'false'
+      - name: "Start v0.1.929, check the folder"
+        shell: pwsh
+        run: |
+          $u = "$env:USERPROFILE\.unsloth\studio\bin\unsloth.exe"
+          & "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe" -c "import sys; print('VENV python', sys.version.split()[0])"
+          & $u --version
+          $p = Start-Process -FilePath $u -ArgumentList 'studio','-H','127.0.0.1','-p','18891' -PassThru -RedirectStandardOutput C:\s2.log -RedirectStandardError C:\s2.err
+          $ok=$false; foreach ($i in 1..90) { try { Invoke-RestMethod http://127.0.0.1:18891/api/health | Out-Null; $ok=$true; break } catch { Start-Sleep 2 } }
+          if (-not $ok) { Get-Content C:\s2.log,C:\s2.err -Tail 30; exit 1 }
+          & .github/scripts/wf_api.ps1 after-update $env:UNSLOTH_STUDIO_PASSWORD_SAVED
