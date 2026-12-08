@@ -12,14 +12,17 @@ cd out && curl -sSLO https://example.com/a.zip
 cd sub & cd sub & more a.txt,b.txt con:
 cd sub & more *.one
 cd sub & more +1 *.txt < ..\a.txt
+cd sub & more +1 sub\* <con
 cd sub & more nonexist.txt s1.txt
 cd sub & more s1.txt s2.txt
 cmd /c "cmd /c more < con"
 cmd /c "more a.txt b.txt"
+cmd /c "type nul ^& more a.txt b.txt"
 cmd /c findstr line < CONIN$
 cmd /c findstr line a.txt < con
 cmd /c set /p v= < con
 cmd /c sort a.txt ^& more a.txt b.txt
+cmd /c type nul ^& more a.txt b.txt
 cmd /s /c more a.txt b.txt
 copy
 copy /b *.one con con:
@@ -99,9 +102,11 @@ if exist a.txt more a.txt b.txt
 mkdir out && curl -o out\a.zip https://example.com/a.zip
 more %UNSLOTH_TEST_UNSET_VAR% a.txt
 more *.none
+more *.none < con
 more *.one
 more *.txt
 more +1 a.txt b.txt
+more +3 sub\nonexist.txt
 more +5 a.txt b.txt
 more /?
 more /E +5 a.txt
@@ -111,10 +116,12 @@ more < con
 more ^< a.txt
 more a.txt
 more a.txt *.none
+more a.txt < con
 more a.txt > con
 more a.txt a.txt
 more a.txt b.txt 2>nul
 more a.txt b.txt < c.txt
+more a.txt b.txt < missing.txt
 more a.txt b.txt < nul
 more a.txt b.txt > out.txt
 more a.txt b.txt c.txt
@@ -130,6 +137,7 @@ more big\file.log
 more con
 more con a.txt
 more empty.txt a.txt
+more nonexist.txt < con
 more nonexist.txt a.txt
 more nonexist.txt nonexist2.txt
 more nul a.txt
@@ -138,6 +146,7 @@ more sub a.txt
 more sub\*
 more urensoftware\index.html urensoftware\reports.html
 more/E a.txt b.txt
+more/E sub\* a.txt,b.txt < a.txt
 more/e/s a.txt b.txt
 pushd sub && more *.txt
 r^m -rf x
