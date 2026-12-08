@@ -7,7 +7,7 @@ jobs:
       fail-fast: false
       matrix:
         profile: [cmd_isolated, cmd_fallback]
-        seed: [1, 2]
+        seed: [1, 3, 4]
     timeout-minutes: 90
     steps:
       - shell: bash

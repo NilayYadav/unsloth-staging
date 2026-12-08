@@ -49,7 +49,7 @@ decided = {}
 for i, c in enumerate(cmds):
     session = f"__LOCALID_fz_{profile}_{i}"
     wd = tools._get_workdir(session); fixture(wd)
-    decided[i] = checker(c, wd)
+    decided[i] = checker(c, wd, profile == "cmd_isolated")
 tools._cmd_waits_for_a_key = lambda *a, **k: False  # from here on, run exactly what main runs
 def run(ic):
     i, c = ic
