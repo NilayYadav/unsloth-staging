@@ -39,10 +39,15 @@ jobs:
       - name: Survey
         shell: bash
         run: |
+          set +e +o pipefail
+          W=$(cygpath -w "$PWD")
           for tree in main fix; do for prof in cmd_isolated cmd_fallback; do
-            UNSLOTH_STUDIO_HOME="$RUNNER_TEMP/home_${tree}_${prof}" python harness/survey.py "$PWD/$tree" $prof "$PWD/${tree}_${prof}.json" harness/corpus.txt 2>&1 | grep -a "^cmd_" | sed "s/^/$tree /"
+            UNSLOTH_STUDIO_HOME="$RUNNER_TEMP\\home_${tree}_${prof}" python harness/survey.py "$W\\$tree" $prof "$W\\${tree}_${prof}.json" "$W\\harness\\corpus.txt" > "log_${tree}_${prof}.txt" 2>&1
+            echo "== $tree $prof exit=$? lines=$(wc -l < log_${tree}_${prof}.txt)"; tail -3 "log_${tree}_${prof}.txt"
           done; done
           python harness/compare.py
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: survey, path: '*.json'}
+        with: {name: survey, path: |
+            *.json
+            log_*.txt}
