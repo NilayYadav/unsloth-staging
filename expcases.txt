@@ -1,0 +1,58 @@
+more a.txt b.txt
+more a.txt nonexist.txt
+more nonexist.txt a.txt
+more nonexist.txt nonexist2.txt
+more a.txt *.none
+more *.none a.txt
+more a.txt b.txt *.none
+more empty.txt a.txt
+more a.txt empty.txt
+more empty.txt empty2.txt
+more +5 a.txt b.txt
+more +1 a.txt b.txt
+more +1 one1.txt one2.txt
+more sub\*
+more *.txt
+more *.one
+more a.txt sub
+more sub a.txt
+more /E a.txt b.txt
+more/E a.txt b.txt
+more/e/s a.txt b.txt
+more a.txt a.txt
+more "a.txt" "b.txt"
+more a.txt,b.txt
+more a.txt;b.txt
+more a.txt=b.txt
+more nul a.txt
+more a.txt nul
+more big.txt
+more big.txt a.txt
+more con
+more con a.txt
+more a.txt con
+type con
+type con a.txt
+type a.txt con
+type con.txt
+copy con x.txt
+copy con: x.txt
+copy con
+copy a.txt+con x.txt
+copy /b con x.txt
+copy a.txt con
+xcopy con x.txt
+sort con
+sort < con
+findstr x con
+findstr x < con
+find "x" con
+find "x" < con
+more < con
+set /p v=<con
+type \\.\con
+type .\con
+type CONIN$
+more CONIN$
+type a.txt | more
+more < a.txt

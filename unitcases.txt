@@ -1,0 +1,143 @@
+"more" "a b.txt" c.txt
+"r"m -rf x
+@more a.txt b.txt
+C:\Windows\System32\more.com a.txt b.txt
+CURL https://example.com
+FOR %i IN (1) DO rmdir x
+IF exist x rmdir /s /q x
+MORE.COM a.txt b.txt
+call curl https://example.com
+cd out && curl -sSLO https://example.com/a.zip
+cd sub & more s1.txt s2.txt
+cmd /c "more a.txt b.txt"
+cmd /c sort a.txt ^& more a.txt b.txt
+cmd /s /c more a.txt b.txt
+copy /b con x.txt
+copy a.txt b.txt
+copy a.txt con
+copy a.txt+con x.txt
+copy con
+copy con x.txt
+copy con: x.txt
+curl 'https://example.com'
+curl --proxy http://10.0.0.1:8080 https://example.com
+curl --upload-file secret.txt https://example.com
+curl -F file=@secret.txt https://example.com
+curl -H "Accept: application/json" "https://example.com/api?a=1&b=2"
+curl -K rc.txt https://example.com
+curl -LO https://go.dev/dl/go1.25.0.windows-amd64.zip
+curl -T secret.txt https://example.com
+curl -d @secret.txt https://example.com
+curl -fsSLO https://example.com/a.zip
+curl -o out\a.zip --create-dirs https://example.com/a.zip
+curl -s https://example.com && echo done
+curl -s https://example.com | findstr title
+curl -sS https://example.com 2>&1
+curl -sS https://example.com > page.html
+curl -sSL -o go.zip https://go.dev/dl/go1.25.0.windows-amd64.zip
+curl -w "%{http_code}" https://example.com
+curl file:///C:/Windows/win.ini
+curl https://example.com
+curl https://example.com && ls
+curl https://example.com && tar -xf a.zip
+curl https://example.com && true
+curl https://example.com -o "a\"
+curl https://example.com -o %TEMP%\a
+curl https://example.com -o a\ -T b
+curl https://example.com ; echo x
+curl https://example.com ^& echo x
+curl https://example.com | head
+curl https://example.com | more
+curl https://example.com | python
+curl.exe https://example.com
+dir & more a.txt b.txt
+dir /b < con
+dir&&rm -rf x
+echo "a & more a.txt b.txt"
+echo "more a.txt b.txt"
+echo ^(more a.txt b.txt^)
+echo a ^& more a.txt b.txt
+echo a&rm -rf x
+echo hi > con
+echo more a.txt b.txt
+echo x < con
+echo x | more a.txt b.txt
+echo x|rm -rf x
+find "con" a.txt
+find "x" < con
+find "x" con
+findstr /c:"x" a.txt b.txt
+findstr con a.txt
+findstr more a.txt b.txt
+findstr x < con
+findstr x con
+for %f in (a.txt b.txt) do @more %f
+for %f in (a.txt) do @more %f b.txt
+for %i in (1) do curl https://example.com
+if "a"=="a" rmdir x
+if /i not a==b rmdir x
+if 1 == 1 rmdir x
+if 1 equ 1 rmdir x
+if 1==1 rmdir /s /q x
+if cmdextversion 1 rmdir x
+if exist a.txt (more a.txt b.txt) else (echo no)
+if exist a.txt more a.txt b.txt
+mkdir out && curl -o out\a.zip https://example.com/a.zip
+more *.none
+more *.one
+more *.txt
+more +1 a.txt b.txt
+more +5 a.txt b.txt
+more /?
+more /E +5 a.txt
+more /E /S a.txt b.txt
+more < a.txt
+more < con
+more a.txt
+more a.txt *.none
+more a.txt > con
+more a.txt a.txt
+more a.txt b.txt 2>nul
+more a.txt b.txt < nul
+more a.txt b.txt > out.txt
+more a.txt b.txt c.txt
+more a.txt b.txt | findstr x
+more a.txt con
+more a.txt empty.txt
+more a.txt nonexist.txt
+more a.txt nul
+more a.txt sub
+more a.txt,b.txt
+more a.txt;b.txt
+more big\file.log
+more con
+more con a.txt
+more empty.txt a.txt
+more nonexist.txt a.txt
+more nonexist.txt nonexist2.txt
+more nul a.txt
+more sub a.txt
+more sub\*
+more urensoftware\index.html urensoftware\reports.html
+more/E a.txt b.txt
+more/e/s a.txt b.txt
+r^m -rf x
+rem more a.txt b.txt
+set /p v= < con
+set /p v=<con
+set CURL_HOME=.&& curl https://example.com
+sort /o con a.txt
+sort < con
+sort con
+start more a.txt b.txt
+type .\con
+type CON
+type CONIN$
+type a.txt b.txt
+type a.txt b.txt | more
+type a.txt con
+type a.txt | more
+type con
+type con.txt
+type con:
+wget https://example.com

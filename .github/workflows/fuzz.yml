@@ -1,23 +1,46 @@
-name: fuzz-22221
+name: fuzz2-22221
 on: push
 jobs:
   fuzz:
     runs-on: windows-latest
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [cmd_isolated, cmd_fallback]
+        seed: [1, 2]
+    timeout-minutes: 90
     steps:
       - shell: bash
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with: {path: harness}
       - uses: actions/checkout@v4
-        with: {repository: unslothai/unsloth, ref: a4d24019df0252b361fb94ac3574754256cbacc2, path: fix}
+        with: {repository: unslothai/unsloth, ref: a4d24019df0252b361fb94ac3574754256cbacc2, path: main}
       - shell: bash
-        run: cd fix && git apply ../harness/fix.patch && git diff --stat
+        run: cd main && git apply ../harness/fix.patch && git diff --stat
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - shell: bash
-        run: python -m pip install -q structlog filelock psutil huggingface_hub httpx pydantic fastapi pyjwt
-      - shell: bash
+        run: python -m pip install -q 'pytest<9.2' pytest-timeout structlog filelock psutil huggingface_hub httpx pydantic fastapi pyjwt
+      - name: Install MXC
+        shell: pwsh
+        working-directory: main
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $studioHome = Join-Path $env:RUNNER_TEMP 'studio-home'
+          $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'windows-arm64' } else { 'windows-x86_64' }
+          $dir = Join-Path $studioHome "mxc-runtime\$arch"
+          $env:UNSLOTH_STUDIO_HOME = $studioHome
+          python studio/install_mxc_prebuilt.py --install-dir $dir
+          if (Test-Path -LiteralPath (Join-Path $dir 'wxc-host-prep.exe')) {
+            python studio/install_mxc_prebuilt.py --install-dir $dir --prepare-host
+            $legacy = python -c "import sys; sys.path.insert(0, 'studio'); from backend.core.inference import mxc_runtime; print(mxc_runtime.LEGACY_PIN.version)"
+            "UNSLOTH_MXC_PIN=$legacy" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            'UNSLOTH_MXC_ALLOW_DACL_FALLBACK=1' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          "UNSLOTH_MXC_NATIVE_PACKAGE=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Fuzz
+        shell: bash
         run: |
           W=$(cygpath -w "$PWD")
-          python harness/fuzz.py "$W\\fix" 600 "$W\\harness\\corpus.txt"
+          UNSLOTH_STUDIO_HOME="$RUNNER_TEMP\\home_fz" python harness/fuzz2.py "$W\\main" ${{ matrix.profile }} 450 ${{ matrix.seed }} "$W\\harness\\corpus.txt" "$W\\harness\\expcases.txt" "$W\\harness\\unitcases.txt"
