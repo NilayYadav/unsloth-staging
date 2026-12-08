@@ -1,5 +1,5 @@
 diff --git a/studio/backend/core/inference/tools.py b/studio/backend/core/inference/tools.py
-index 706973ee4a..26927bfc4a 100644
+index 706973ee4a..97f4e9d7d5 100644
 --- a/studio/backend/core/inference/tools.py
 +++ b/studio/backend/core/inference/tools.py
 @@ -12,6 +12,7 @@ from collections import OrderedDict, deque
@@ -10,7 +10,7 @@ index 706973ee4a..26927bfc4a 100644
  import hashlib
  import io
  from html.parser import HTMLParser
-@@ -5842,6 +5843,184 @@ def _cmd_reading(command: str) -> str:
+@@ -5842,6 +5843,180 @@ def _cmd_reading(command: str) -> str:
      return _CMD_CONTROL_RE.sub(" & ", text)
  
  
@@ -54,9 +54,8 @@ index 706973ee4a..26927bfc4a 100644
 +    return len(head.splitlines()) > skip
 +
 +
-+def _more_pauses(names: "list[str]", skip: int, base: "str | None") -> "bool | None":
-+    """True if more.com pauses after a file that printed text with another to follow; None if it
-+    gives up on a missing file, which leaves it reading its input; False if it runs to the end."""
++def _more_pauses(names: "list[str]", skip: int, base: "str | None") -> bool:
++    """more.com pauses after a file that printed text when another file follows; a missing file ends it."""
 +    paths: "list[str | None]" = []
 +    for name in names:
 +        if name.lower().rstrip(":") in _CMD_DEVICE_NAMES:
@@ -70,11 +69,11 @@ index 706973ee4a..26927bfc4a 100644
 +        else:
 +            hits = sorted(hit for hit in glob.glob(path) if os.path.isfile(hit))
 +            if not hits:
-+                return None
++                return False
 +            paths.extend(hits)
 +    for index, path in enumerate(paths):
 +        if path is not None and not os.path.isfile(path):
-+            return None
++            return False
 +        shows = path is None or _more_shows_text(path, skip if index == 0 else 0)
 +        if shows and index < len(paths) - 1:
 +            return True
@@ -143,7 +142,8 @@ index 706973ee4a..26927bfc4a 100644
 +        if name == "cmd" and any(f in ("/c", "/k") for f in flags):
 +            rest = args[next(i for i, a in enumerate(args) if a.lower() in ("/c", "/k")) + 1 :]
 +            nested = " ".join(rest)
-+            quoted = len(rest) == 1 and len(nested) > 1 and nested[0] == nested[-1] == '"'
++            # cmd /c drops the first and the last quote of a quoted command line.
++            quoted = len(nested) > 1 and nested[0] == nested[-1] == '"'
 +            if quoted:
 +                nested = nested[1:-1]
 +            # The outer cmd consumes an escape only outside quotes.
@@ -183,11 +183,7 @@ index 706973ee4a..26927bfc4a 100644
 +            return True
 +        elif name == "more" and (len(files) > 1 or any(ch in f for f in files for ch in "*?")):
 +            skip = next((int(a[1:]) for a in args if a.startswith("+") and a[1:].isdigit()), 0)
-+            pauses = _more_pauses([f.strip('"') for f in files], skip, base)
-+            if pauses or (pauses is None and stdin_console):
-+                return True
-+        elif name == "more" and stdin_console and files:
-+            if _more_pauses([f.strip('"') for f in files], 0, base) is None:
++            if _more_pauses([f.strip('"') for f in files], skip, base):
 +                return True
 +    return False
 +
@@ -195,7 +191,7 @@ index 706973ee4a..26927bfc4a 100644
  # Request sandbox level; at Low the host shell runs, so never assume the isolated cmd profile.
  _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
      "unsloth_classifying_sandbox_level", default = None
-@@ -25203,6 +25382,11 @@ _CMD_MULTILINE_REFUSED = (
+@@ -25203,6 +25378,11 @@ _CMD_MULTILINE_REFUSED = (
      "Execution error: the Terminal runs cmd, which runs only the first line of a multi-line "
      "command. Send one line per call and chain dependent commands with &&."
  )
@@ -207,7 +203,7 @@ index 706973ee4a..26927bfc4a 100644
  
  
  def _bash_exec(
-@@ -25251,6 +25435,15 @@ def _bash_exec(
+@@ -25251,6 +25431,15 @@ def _bash_exec(
          command = command.strip()
          if "\n" in command or "\r" in command:
              return _CMD_MULTILINE_REFUSED
