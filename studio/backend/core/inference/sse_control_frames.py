@@ -44,10 +44,6 @@ _CONTROL_KEYS = (
 _SUBSTANTIVE_KEYS = ("choices", "usage", "error")
 
 
-def is_sse_error(error: Any) -> bool:
-    return isinstance(error, dict) or bool(error)
-
-
 def _normalize_reasoning_deltas(payload: dict[str, Any]) -> bool:
     choices = payload.get("choices")
     if not isinstance(choices, list):
