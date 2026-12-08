@@ -1,0 +1,110 @@
+more a.txt b.txt
+more nonexist1.txt nonexist2.txt
+more a.txt nonexist.txt
+more *.none
+more *.one
+more *.txt
+more a.txt a.txt
+more "a.txt"
+more a.txt,b.txt
+more a.txt;b.txt
+more/E a.txt b.txt
+more.com a.txt b.txt
+echo x | more a.txt b.txt
+more a.txt b.txt < nul
+more a.txt b.txt <nul
+more a.txt
+more +1 a.txt
+more /C /P /S a.txt
+more < a.txt
+type a.txt | more
+type a.txt b.txt | more
+dir /b | more
+echo hi | more
+more /?
+type con.txt
+type CON
+type con:
+type .\con
+type \\.\con
+type nul
+more con.txt
+findstr x con
+find "x" con
+sort con
+set /p x=<con
+copy con: c1.txt
+copy a.txt con
+copy a.txt con > nul
+type a.txt > con
+echo hi > con
+echo hi >con:
+del sub\*
+rd /s sub2
+xcopy a.txt newname
+copy a.txt b.txt
+move a.txt b2.txt
+cacls a.txt /g everyone:f
+label
+date
+time
+cmd
+python
+choice /t 2 /d y
+timeout /t 2 /nobreak
+pause
+dir
+dir /b
+dir /s /b *.txt
+type a.txt
+type a.txt b.txt
+findstr /n line a.txt
+findstr /s /i line *.txt
+find /c "line" a.txt
+sort a.txt
+fc a.txt b.txt
+echo hello & echo world
+echo hello && echo world
+echo a ^& more x y
+echo more a b
+echo "more a b"
+echo 'more a b'
+rem more a b
+set x=more a b & echo done
+if exist a.txt (echo yes) else (echo no)
+if exist a.txt more a.txt
+for %f in (*.txt) do @echo %f
+for %f in (a.txt b.txt) do @more %f
+for %f in (a.txt b.txt) do @type %f
+cd
+cd sub && dir /b
+mkdir newdir && echo made
+where cmd
+ver
+set PATH
+echo %CD%
+git --version
+python --version
+python -c "print(1+1)"
+python -c "import sys; print(sys.argv)" more a b
+attrib a.txt
+tree /a
+copy a.txt c.txt /y
+del c.txt
+type a.txt | findstr line | more
+(echo one & echo two) | more
+cmd /c echo nested
+cmd /c "echo nested & echo two"
+cmd /c more a.txt
+cmd /c "more a.txt b.txt"
+start "" /b cmd /c echo started
+call echo called
+@echo off & echo quiet
+echo ^<tag^>
+echo 50%% done
+findstr more a.txt b.txt
+dir > out.txt & type out.txt
+more a.txt > out2.txt & type out2.txt
+type "a b.txt"
+more "a b.txt"
+more "a b.txt" a.txt

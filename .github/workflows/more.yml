@@ -1,30 +1,27 @@
-name: live-22221
+name: survey-22221
 on: push
 jobs:
-  live:
+  survey:
     runs-on: windows-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        leg: [main, fix]
+    timeout-minutes: 90
     steps:
       - shell: bash
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with: {path: harness}
       - uses: actions/checkout@v4
-        with: {repository: unslothai/unsloth, ref: 91d1e03ccd7647cad72589e8a25d1992037f80ce, path: unsloth}
+        with: {repository: unslothai/unsloth, ref: a4d24019df0252b361fb94ac3574754256cbacc2, path: main}
+      - uses: actions/checkout@v4
+        with: {repository: unslothai/unsloth, ref: a4d24019df0252b361fb94ac3574754256cbacc2, path: fix}
+      - shell: bash
+        run: cd fix && git apply ../harness/fix.patch && git diff --stat
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - shell: bash
         run: python -m pip install -q 'pytest<9.2' pytest-timeout structlog filelock psutil huggingface_hub httpx pydantic fastapi pyjwt
-      - if: matrix.leg == 'fix'
-        shell: bash
-        run: cd unsloth && git apply ../harness/fix.patch && git diff --stat
       - name: Install MXC
         shell: pwsh
-        working-directory: unsloth
+        working-directory: main
         run: |
           $ErrorActionPreference = 'Stop'
           $studioHome = Join-Path $env:RUNNER_TEMP 'studio-home'
@@ -39,7 +36,13 @@ jobs:
             'UNSLOTH_MXC_ALLOW_DACL_FALLBACK=1' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
           "UNSLOTH_MXC_NATIVE_PACKAGE=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - shell: bash
-        working-directory: unsloth/studio/backend
-        env: {UNSLOTH_STUDIO_HOME: '${{ runner.temp }}/home2'}
-        run: python ../../../harness/live.py ${{ matrix.leg }} 2>&1 | grep -a "^\[" 
+      - name: Survey
+        shell: bash
+        run: |
+          for tree in main fix; do for prof in cmd_isolated cmd_fallback; do
+            UNSLOTH_STUDIO_HOME="$RUNNER_TEMP/home_${tree}_${prof}" python harness/survey.py "$PWD/$tree" $prof "$PWD/${tree}_${prof}.json" harness/corpus.txt 2>&1 | grep -a "^cmd_" | sed "s/^/$tree /"
+          done; done
+          python harness/compare.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: survey, path: '*.json'}

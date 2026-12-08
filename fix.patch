@@ -1,3 +1,14 @@
+From 5f5bba7f836b481bbe1c572a5739b0a7f52e582a Mon Sep 17 00:00:00 2001
+From: Nilay Yadav <nilayyadav10@gmail.com>
+Date: Tue, 8 Dec 2026 20:21:24 +0000
+Subject: [PATCH] Studio: refuse cmd commands that wait for a key press instead
+ of hanging
+
+---
+ studio/backend/core/inference/tools.py        | 53 ++++++++++++++
+ .../test_windows_cmd_terminal_profile.py      | 71 +++++++++++++++++++
+ 2 files changed, 124 insertions(+)
+
 diff --git a/studio/backend/core/inference/tools.py b/studio/backend/core/inference/tools.py
 index 706973ee4a..bec1573137 100644
 --- a/studio/backend/core/inference/tools.py
@@ -76,3 +87,88 @@ index 706973ee4a..bec1573137 100644
  
      # Block dangerous commands (skipped when the sandbox is disabled)
      contained: set[str] = set()
+diff --git a/studio/backend/tests/test_windows_cmd_terminal_profile.py b/studio/backend/tests/test_windows_cmd_terminal_profile.py
+index 9b69de0c60..279e499fc9 100644
+--- a/studio/backend/tests/test_windows_cmd_terminal_profile.py
++++ b/studio/backend/tests/test_windows_cmd_terminal_profile.py
+@@ -250,6 +250,77 @@ def test_cmd_isolated_refuses_multiline(windows, monkeypatch, tmp_path):
+     assert result == tools._CMD_MULTILINE_REFUSED
+ 
+ 
++@pytest.mark.parametrize(
++    "command",
++    [
++        r"more urensoftware\index.html urensoftware\reports.html",
++        "more a.txt b.txt c.txt",
++        "MORE.COM a.txt b.txt",
++        r"C:\Windows\System32\more.com a.txt b.txt",
++        '"more" "a b.txt" c.txt',
++        "more /E /S +2 a.txt b.txt",
++        "more *.txt",
++        "more a.txt b.txt > out.txt",
++        "more a.txt b.txt 2>nul",
++        "more a.txt b.txt | findstr x",
++        "dir & more a.txt b.txt",
++        "@more a.txt b.txt",
++        "if exist a.txt more a.txt b.txt",
++        'cmd /c "more a.txt b.txt"',
++        "cmd /s /c more a.txt b.txt",
++        "copy con x.txt",
++        "type con",
++        "more con",
++        "sort < con",
++        "findstr x <con",
++    ],
++)
++def test_cmd_refuses_a_command_that_waits_for_a_key(windows, monkeypatch, tmp_path, command):
++    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
++    plan, result = _exec(monkeypatch, tmp_path, command)
++    assert plan is None
++    assert result == tools._CMD_KEYPRESS_REFUSED
++
++
++@pytest.mark.parametrize(
++    "command",
++    [
++        "more a.txt",
++        r"more big\file.log",
++        "more /E +5 a.txt",
++        "more < a.txt",
++        "type a.txt | more",
++        "type a.txt b.txt",
++        "copy a.txt con",
++        "copy a.txt b.txt",
++        "more /?",
++        "for %f in (a.txt b.txt) do @more %f",
++        "echo more a b",
++        "findstr more a.txt b.txt",
++        "more a.txt > con",
++    ],
++)
++def test_cmd_runs_commands_that_never_wait_for_a_key(windows, monkeypatch, tmp_path, command):
++    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
++    plan, result = _exec(monkeypatch, tmp_path, command)
++    assert result != tools._CMD_KEYPRESS_REFUSED
++    assert plan.argv == (tools._windows_system_cmd(), "/c", command)
++
++
++def test_the_cmd_fallback_also_refuses_more_over_several_files(windows, monkeypatch, tmp_path):
++    windows(bash = None, cmd_cap = _cap(False))
++    assert tools._terminal_profile() == "cmd_fallback"
++    _plan, result = _exec(monkeypatch, tmp_path, "more a.txt b.txt")
++    assert result == tools._CMD_KEYPRESS_REFUSED
++
++
++def test_bash_profile_runs_more_over_several_files(windows, monkeypatch, tmp_path):
++    windows(bash_cap = _cap(True), cmd_cap = _cap(True))
++    plan, result = _exec(monkeypatch, tmp_path, "more a.txt b.txt")
++    assert result != tools._CMD_KEYPRESS_REFUSED
++    assert plan.argv == (BASH, "-c", "more a.txt b.txt")
++
++
+ def test_bash_profile_keeps_multiline_and_bash_argv(windows, monkeypatch, tmp_path):
+     windows(bash_cap = _cap(True), cmd_cap = _cap(True))
+     plan, _result = _exec(monkeypatch, tmp_path, "echo one\necho two")
+-- 
+2.43.0
+
