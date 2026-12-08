@@ -48,6 +48,8 @@ jobs:
           python harness/compare.py
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: survey, path: |
+        with:
+          name: survey
+          path: |
             *.json
-            log_*.txt}
+            log_*.txt
