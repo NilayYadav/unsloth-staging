@@ -1,0 +1,78 @@
+diff --git a/studio/backend/core/inference/tools.py b/studio/backend/core/inference/tools.py
+index 706973ee4a..bec1573137 100644
+--- a/studio/backend/core/inference/tools.py
++++ b/studio/backend/core/inference/tools.py
+@@ -5842,6 +5842,52 @@ def _cmd_reading(command: str) -> str:
+     return _CMD_CONTROL_RE.sub(" & ", text)
+ 
+ 
++_CMD_SEGMENT_RE = re.compile(r'(?:"[^"]*"?|[^&|()"])+')
++_CMD_WORD_RE = re.compile(r'\d?[<>]+|(?:"[^"]*"?|[^\s"<>])+')
++_CMD_CONSOLE_DEVICES = frozenset({"con", "con:"})
++
++
++def _cmd_waits_for_a_key(command: str) -> bool:
++    """True when cmd would block on the keyboard: `more` pauses between files, `con` reads the console."""
++    for segment in _CMD_SEGMENT_RE.findall(_cmd_reading(command)):
++        words = _CMD_WORD_RE.findall(segment)
++        operands, stdin_targets, i = [], [], 0
++        while i < len(words):
++            word = words[i]
++            if word.lstrip("0123456789").startswith(("<", ">")):
++                if i + 1 < len(words):
++                    if "<" in word:
++                        stdin_targets.append(words[i + 1])
++                    i += 1
++            else:
++                operands.append(word)
++            i += 1
++        words = [w.strip('"').lower() for w in operands]
++        if any(t.strip('"').lower() in _CMD_CONSOLE_DEVICES for t in stdin_targets):
++            return True
++        if not words:
++            continue
++        name = ntpath.splitext(ntpath.basename(words[0]))[0]
++        args = words[1:]
++        if name == "cmd" and any(a in ("/c", "/k") for a in args):
++            rest = operands[next(i for i, a in enumerate(args) if a in ("/c", "/k")) + 2 :]
++            nested = " ".join(rest)
++            if len(rest) == 1 and len(nested) > 1 and nested[0] == nested[-1] == '"':
++                nested = nested[1:-1]
++            if _cmd_waits_for_a_key(nested):
++                return True
++            continue
++        files = [a for a in args if not a.startswith(("/", "+"))]
++        sources = files[:-1] if name == "copy" and len(files) > 1 else files
++        if name in ("more", "type", "copy", "find", "findstr", "sort") and (
++            _CMD_CONSOLE_DEVICES.intersection(sources)
++        ):
++            return True
++        if name == "more" and (len(files) > 1 or any(ch in f for f in files for ch in "*?")):
++            return True
++    return False
++
++
+ # Request sandbox level; at Low the host shell runs, so never assume the isolated cmd profile.
+ _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
+     "unsloth_classifying_sandbox_level", default = None
+@@ -25203,6 +25249,11 @@ _CMD_MULTILINE_REFUSED = (
+     "Execution error: the Terminal runs cmd, which runs only the first line of a multi-line "
+     "command. Send one line per call and chain dependent commands with &&."
+ )
++_CMD_KEYPRESS_REFUSED = (
++    "Execution error: the Terminal runs cmd, and this command waits for a key press it can never "
++    "get (more pauses between files; con reads the keyboard), so it would hang until the timeout. "
++    "Print files with type, e.g. type a.txt b.txt, or run more on one file at a time."
++)
+ 
+ 
+ def _bash_exec(
+@@ -25251,6 +25302,8 @@ def _bash_exec(
+         command = command.strip()
+         if "\n" in command or "\r" in command:
+             return _CMD_MULTILINE_REFUSED
++    if profile in _CMD_PROFILES and _cmd_waits_for_a_key(command):
++        return _CMD_KEYPRESS_REFUSED
+ 
+     # Block dangerous commands (skipped when the sandbox is disabled)
+     contained: set[str] = set()

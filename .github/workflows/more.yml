@@ -1,34 +1,43 @@
-name: repro-22221-more
+name: live-22221
 on: push
 jobs:
-  more:
+  live:
     runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [main, fix]
     steps:
-      - shell: python
+      - uses: actions/checkout@v4
+        with: {path: harness}
+      - uses: actions/checkout@v4
+        with: {repository: unslothai/unsloth, ref: 91d1e03ccd7647cad72589e8a25d1992037f80ce, path: unsloth}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - shell: bash
+        run: python -m pip install -q 'pytest<9.2' pytest-timeout structlog filelock psutil huggingface_hub httpx pydantic fastapi pyjwt
+      - if: matrix.leg == 'fix'
+        shell: bash
+        run: cd unsloth && git apply ../harness/fix.patch && git diff --stat
+      - name: Install MXC
+        shell: pwsh
+        working-directory: unsloth
         run: |
-          import os, subprocess, time
-          os.makedirs("d", exist_ok=True)
-          for n in ("a", "b", "c"):
-              open(f"d\\{n}.txt", "w").write("".join(f"{n} line {i}\n" for i in range(5)))
-          open("d\\big.txt", "w").write("".join(f"line {i}\n" for i in range(400)))
-          cmd = os.path.join(os.environ["SystemRoot"], "System32", "cmd.exe")
-          cases = [
-            "more d\\a.txt", "more d\\big.txt", "more d\\a.txt d\\b.txt", "more d\\a.txt d\\b.txt d\\c.txt",
-            "MORE.COM d\\a.txt d\\b.txt", "more /E d\\a.txt d\\b.txt", "more /S d\\a.txt d\\b.txt", "more +2 d\\a.txt d\\b.txt",
-            "more d\\a.txt d\\b.txt > out.txt", "more d\\a.txt d\\b.txt | findstr line", "more d\\a.txt d\\b.txt 2>nul",
-            "type d\\a.txt | more", "more < d\\a.txt", "more d\\*.txt", "for %f in (d\\a.txt d\\b.txt) do @more %f",
-            "dir & more d\\a.txt d\\b.txt", "more d\\a.txt nonexist.txt", "more d\\big.txt d\\big.txt",
-            "pause", "choice /c yn", "set /p x=name?", "timeout /t 2", "copy con x.txt", "more /?",
-          ]
-          for c in cases:
-              t = time.time()
-              p = subprocess.Popen([cmd, "/c", c], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                  stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-              try:
-                  out, _ = p.communicate(timeout=15)
-                  lines = out.decode("mbcs", "replace").splitlines()
-                  print(f"OK   {c!r}: rc={p.returncode} {time.time()-t:.1f}s lines={len(lines)} tail={lines[-2:]}")
-              except subprocess.TimeoutExpired:
-                  subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
-                  out = p.communicate()[0] or b""
-                  print(f"HANG {c!r}: partial_lines={len(out.splitlines())}")
+          $ErrorActionPreference = 'Stop'
+          $studioHome = Join-Path $env:RUNNER_TEMP 'studio-home'
+          $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'windows-arm64' } else { 'windows-x86_64' }
+          $dir = Join-Path $studioHome "mxc-runtime\$arch"
+          $env:UNSLOTH_STUDIO_HOME = $studioHome
+          python studio/install_mxc_prebuilt.py --install-dir $dir
+          if (Test-Path -LiteralPath (Join-Path $dir 'wxc-host-prep.exe')) {
+            python studio/install_mxc_prebuilt.py --install-dir $dir --prepare-host
+            $legacy = python -c "import sys; sys.path.insert(0, 'studio'); from backend.core.inference import mxc_runtime; print(mxc_runtime.LEGACY_PIN.version)"
+            "UNSLOTH_MXC_PIN=$legacy" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            'UNSLOTH_MXC_ALLOW_DACL_FALLBACK=1' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          "UNSLOTH_MXC_NATIVE_PACKAGE=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - shell: bash
+        working-directory: unsloth/studio/backend
+        env: {UNSLOTH_STUDIO_HOME: '${{ runner.temp }}/home2'}
+        run: python ../../../harness/live.py ${{ matrix.leg }} 2>&1 | grep -a "^\[" 
