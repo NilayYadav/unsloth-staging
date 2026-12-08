@@ -1,0 +1,118 @@
+diff --git a/studio/backend/core/inference/tools.py b/studio/backend/core/inference/tools.py
+index 706973ee4a..4d0adfb84a 100644
+--- a/studio/backend/core/inference/tools.py
++++ b/studio/backend/core/inference/tools.py
+@@ -12,6 +12,7 @@ from collections import OrderedDict, deque
+ from collections.abc import Iterable
+ import fnmatch
+ import functools
++import glob
+ import hashlib
+ import io
+ from html.parser import HTMLParser
+@@ -5842,6 +5843,84 @@ def _cmd_reading(command: str) -> str:
+     return _CMD_CONTROL_RE.sub(" & ", text)
+ 
+ 
++_CMD_SEGMENT_RE = re.compile(r'(?:"[^"]*"?|[^&|()"])+')
++_CMD_WORD_RE = re.compile(r'\d?[<>]+|(?:"[^"]*"?|[^\s"<>])+')
++_CMD_ESCAPED_METACHAR_RE = re.compile(r"\^([&|()<>])")
++_CMD_SORT_VALUE_FLAGS = frozenset({"/o", "/t", "/l", "/m", "/rec", "/+"})
++
++
++def _is_cmd_console(word: str) -> bool:
++    return word.strip('"').lower().rstrip(":") == "con"
++
++
++def _cmd_more_file_count(files: "list[str]", workdir: "str | None") -> int:
++    count = 0
++    for name in files:
++        if not any(ch in name for ch in "*?"):
++            count += 1
++        elif workdir is None:
++            return 2
++        else:
++            local = name.replace("\\", os.sep)
++            pattern = local if ntpath.isabs(name) else os.path.join(workdir, local)
++            count += sum(1 for hit in glob.glob(pattern) if os.path.isfile(hit))
++    return count
++
++
++def _cmd_waits_for_a_key(command: str, workdir: "str | None" = None) -> bool:
++    """True when cmd would block on the keyboard: `more` pauses between files, `con` reads the console."""
++    text = _cmd_reading(_CMD_ESCAPED_METACHAR_RE.sub("_", command))
++    for segment in _CMD_SEGMENT_RE.findall(text):
++        words = _CMD_WORD_RE.findall(segment)
++        operands, i = [], 0
++        while i < len(words):
++            word = words[i]
++            if word.lstrip("0123456789").startswith(("<", ">")):
++                if "<" in word and i + 1 < len(words) and _is_cmd_console(words[i + 1]):
++                    return True
++                i += 2
++                continue
++            operands.append(word)
++            i += 1
++        if not operands:
++            continue
++        name = ntpath.splitext(ntpath.basename(operands[0].strip('"')))[0].lower()
++        args = operands[1:]
++        flags = [a.lower() for a in args if a.startswith("/")]
++        if name == "cmd" and any(f in ("/c", "/k") for f in flags):
++            rest = args[next(i for i, a in enumerate(args) if a.lower() in ("/c", "/k")) + 1 :]
++            nested = " ".join(rest)
++            if len(rest) == 1 and len(nested) > 1 and nested[0] == nested[-1] == '"':
++                nested = nested[1:-1]
++            if _cmd_waits_for_a_key(nested, workdir):
++                return True
++            continue
++        if name == "sort":
++            files, skip = [], False
++            for a in args:
++                if skip:
++                    skip = False
++                elif a.lower() in _CMD_SORT_VALUE_FLAGS:
++                    skip = True
++                elif not a.startswith("/"):
++                    files.append(a)
++        else:
++            files = [a for a in args if not a.startswith(("/", "+"))]
++        if name == "find" or (
++            name == "findstr" and not any(f.startswith(("/c:", "/g:")) for f in flags)
++        ):
++            files = files[1:]
++        elif name == "copy" and len(files) > 1:
++            files = files[:-1]
++        if name in ("more", "type", "copy", "find", "findstr", "sort") and any(
++            _is_cmd_console(f) for f in files
++        ):
++            return True
++        if name == "more" and _cmd_more_file_count([f.strip('"') for f in files], workdir) > 1:
++            return True
++    return False
++
++
+ # Request sandbox level; at Low the host shell runs, so never assume the isolated cmd profile.
+ _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
+     "unsloth_classifying_sandbox_level", default = None
+@@ -25203,6 +25282,11 @@ _CMD_MULTILINE_REFUSED = (
+     "Execution error: the Terminal runs cmd, which runs only the first line of a multi-line "
+     "command. Send one line per call and chain dependent commands with &&."
+ )
++_CMD_KEYPRESS_REFUSED = (
++    "Execution error: the Terminal runs cmd, and this command waits for a key press it can never "
++    "get (more pauses between files; con reads the keyboard), so it would hang until the timeout. "
++    "Print files with type, e.g. type a.txt b.txt, or run more on one file at a time."
++)
+ 
+ 
+ def _bash_exec(
+@@ -25251,6 +25335,8 @@ def _bash_exec(
+         command = command.strip()
+         if "\n" in command or "\r" in command:
+             return _CMD_MULTILINE_REFUSED
++    if profile in _CMD_PROFILES and _cmd_waits_for_a_key(command, _tool_workdir_for_guard(session_id)):
++        return _CMD_KEYPRESS_REFUSED
+ 
+     # Block dangerous commands (skipped when the sandbox is disabled)
+     contained: set[str] = set()
