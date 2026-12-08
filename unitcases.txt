@@ -12,7 +12,6 @@ cd out && curl -sSLO https://example.com/a.zip
 cd sub & cd sub & more a.txt,b.txt con:
 cd sub & more *.one
 cd sub & more +1 *.txt < ..\a.txt
-cd sub & more +1 sub\* <con
 cd sub & more nonexist.txt s1.txt
 cd sub & more s1.txt s2.txt
 cmd /c "cmd /c more < con"
@@ -106,6 +105,7 @@ more *.none < con
 more *.one
 more *.txt
 more +1 a.txt b.txt
+more +1 con a.txt < con
 more +3 sub\nonexist.txt
 more +5 a.txt b.txt
 more /?
