@@ -1,0 +1,37 @@
+name: repro-22221-more
+on: push
+jobs:
+  more:
+    runs-on: windows-latest
+    steps:
+      - shell: python
+        run: |
+          import os, subprocess, time
+          os.makedirs("d", exist_ok=True)
+          open("d\\small1.html","w").write("<html>a</html>\n")
+          open("d\\small2.html","w").write("<html>b</html>\n")
+          open("d\\big1.html","w").write("".join(f"line {i}\n" for i in range(400)))
+          open("d\\big2.html","w").write("".join(f"line {i}\n" for i in range(400)))
+          cmd = os.path.join(os.environ["SystemRoot"], "System32", "cmd.exe")
+          cases = ["more d\\small1.html", "more d\\small1.html d\\small2.html", "more d\\big1.html", "more d\\big1.html d\\big2.html", "type d\\small1.html d\\small2.html"]
+          for stdin_mode in ("DEVNULL", "PIPE_OPEN"):
+              for c in cases:
+                  t = time.time()
+                  p = subprocess.Popen([cmd, "/c", c], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                      stdin=subprocess.DEVNULL if stdin_mode == "DEVNULL" else subprocess.PIPE,
+                      creationflags=subprocess.CREATE_NO_WINDOW)
+                  try:
+                      out, _ = p.communicate(timeout=20) if stdin_mode == "DEVNULL" else (p.stdout.read(), None) if False else p.communicate(timeout=20) if False else (None, None)
+                  except subprocess.TimeoutExpired:
+                      out = None
+                  if stdin_mode == "PIPE_OPEN":
+                      try:
+                          p.wait(timeout=20)
+                          out = p.stdout.read()
+                      except subprocess.TimeoutExpired:
+                          out = None
+                  if out is None:
+                      p.kill(); print(f"[{stdin_mode}] {c!r}: HANG (>20s)")
+                  else:
+                      lines = out.decode("mbcs","replace").splitlines()
+                      print(f"[{stdin_mode}] {c!r}: rc={p.returncode} {time.time()-t:.1f}s lines={len(lines)} first={lines[:2]} last={lines[-2:]}")
