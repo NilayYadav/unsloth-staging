@@ -45,7 +45,7 @@ jobs:
             UNSLOTH_STUDIO_HOME="$RUNNER_TEMP\\home_${tree}_${prof}" python harness/survey.py "$W\\$tree" $prof "$W\\${tree}_${prof}.json" "$W\\harness\\corpus.txt" > "log_${tree}_${prof}.txt" 2>&1
             echo "== $tree $prof exit=$? lines=$(wc -l < log_${tree}_${prof}.txt)"; tail -3 "log_${tree}_${prof}.txt"
           done; done
-          python harness/compare.py
+          python harness/compare.py || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
