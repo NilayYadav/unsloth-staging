@@ -11,6 +11,7 @@ cd nowhere & more a.txt b.txt
 cd out && curl -sSLO https://example.com/a.zip
 cd sub & cd sub & more a.txt,b.txt con:
 cd sub & more *.one
+cd sub & more +1 *.txt < ..\a.txt
 cd sub & more nonexist.txt s1.txt
 cd sub & more s1.txt s2.txt
 cmd /c "cmd /c more < con"
@@ -113,6 +114,7 @@ more a.txt *.none
 more a.txt > con
 more a.txt a.txt
 more a.txt b.txt 2>nul
+more a.txt b.txt < c.txt
 more a.txt b.txt < nul
 more a.txt b.txt > out.txt
 more a.txt b.txt c.txt
@@ -150,7 +152,6 @@ sort < con
 sort con
 sort con a.txt
 start "" /b more a.txt b.txt
-start more a.txt
 start more a.txt b.txt
 type .\con
 type CON

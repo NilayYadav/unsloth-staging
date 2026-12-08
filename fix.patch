@@ -1,5 +1,5 @@
 diff --git a/studio/backend/core/inference/tools.py b/studio/backend/core/inference/tools.py
-index 706973ee4a..acbc9da6b6 100644
+index 706973ee4a..cebbe01f35 100644
 --- a/studio/backend/core/inference/tools.py
 +++ b/studio/backend/core/inference/tools.py
 @@ -12,6 +12,7 @@ from collections import OrderedDict, deque
@@ -10,7 +10,7 @@ index 706973ee4a..acbc9da6b6 100644
  import hashlib
  import io
  from html.parser import HTMLParser
-@@ -5842,6 +5843,185 @@ def _cmd_reading(command: str) -> str:
+@@ -5842,6 +5843,184 @@ def _cmd_reading(command: str) -> str:
      return _CMD_CONTROL_RE.sub(" & ", text)
  
  
@@ -54,6 +54,19 @@ index 706973ee4a..acbc9da6b6 100644
 +    return len(head.splitlines()) > skip
 +
 +
++def _cmd_input_answers_more(name: str, base: "str | None") -> bool:
++    """A file redirected into more answers its prompts when it holds a space or a newline."""
++    path = _cmd_path(name, base)
++    if path is None or not os.path.isfile(path):
++        return False
++    try:
++        with open(path, "rb") as handle:
++            head = handle.read(_MORE_PEEK_BYTES)
++    except OSError:
++        return False
++    return b" " in head or b"\n" in head
++
++
 +def _more_pauses(names: "list[str]", skip: int, base: "str | None") -> bool:
 +    """more.com pauses after a file that printed text when another file follows; a missing file ends it."""
 +    paths: "list[str | None]" = []
@@ -80,18 +93,6 @@ index 706973ee4a..acbc9da6b6 100644
 +    return False
 +
 +
-+def _cmd_start_target(args: "list[str]") -> "list[str]":
-+    """The command line `start` launches, past its title and switches."""
-+    rest = list(args)
-+    if rest and rest[0].startswith('"'):
-+        rest.pop(0)
-+    while rest and rest[0].startswith("/"):
-+        flag = rest.pop(0).lower()
-+        if flag in ("/d", "/node", "/affinity") and rest:
-+            rest.pop(0)
-+    return rest
-+
-+
 +def _cmd_waits_for_a_key(
 +    command: str,
 +    workdir: "str | None" = None,
@@ -110,12 +111,14 @@ index 706973ee4a..acbc9da6b6 100644
 +        conditional = before.endswith(("&&", "||"))
 +        words = _CMD_WORD_RE.findall(match.group())
 +        operands, stdin_console, redirected_in, i = [], False, False, 0
++        stdin_file = None
 +        while i < len(words):
 +            word = words[i]
 +            if word.lstrip("0123456789").startswith(("<", ">")):
-+                if "<" in word:
++                if "<" in word and i + 1 < len(words):
 +                    redirected_in = True
-+                    stdin_console = i + 1 < len(words) and _is_cmd_console(words[i + 1])
++                    stdin_console = _is_cmd_console(words[i + 1])
++                    stdin_file = words[i + 1].strip('"')
 +                i += 2
 +                continue
 +            operands.append(word)
@@ -151,12 +154,6 @@ index 706973ee4a..acbc9da6b6 100644
 +            if _cmd_waits_for_a_key(nested, base, isolated, stdin_console):
 +                return True
 +            continue
-+        if name == "start":
-+            # Host cmd opens a new console that waits on its own; MXC has none to open.
-+            target = _cmd_start_target(args)
-+            if not isolated and target and _cmd_waits_for_a_key(" ".join(target), base, isolated, True):
-+                return True
-+            continue
 +        if name == "sort":
 +            files, skip_value = [], False
 +            for a in args:
@@ -172,22 +169,24 @@ index 706973ee4a..acbc9da6b6 100644
 +            files = files[1:]
 +        # Windows sort and find read the console only inside MXC; on the host they get end of input.
 +        readers = _CMD_STDIN_READERS if isolated else _CMD_STDIN_READERS - {"sort", "find"}
-+        if stdin_console and (
-+            (name in readers and not files) or (name == "set" and "/p" in flags)
-+        ):
++        if stdin_console and ((name in readers and not files) or (name == "set" and "/p" in flags)):
 +            return True
 +        if name == "copy":
 +            parts = [p for f in files for p in re.split(r"[,;]", f) if p]
-+            if parts and len(parts) <= 2 and any(_is_cmd_console(src) for src in parts[0].split("+")):
++            if (
++                parts
++                and len(parts) <= 2
++                and any(_is_cmd_console(src) for src in parts[0].split("+"))
++            ):
 +                return True
 +        elif name == "type" and any(_is_cmd_console(f) for f in files):
 +            return True
 +        elif name == "sort" and isolated and len(files) == 1 and _is_cmd_console(files[0]):
 +            return True
 +        elif name == "more" and (len(files) > 1 or any(ch in f for f in files for ch in "*?")):
-+            skip = next(
-+                (int(a[1:]) for a in args if a.startswith("+") and a[1:].isdigit()), 0
-+            )
++            if stdin_file and _cmd_input_answers_more(stdin_file, base):
++                continue
++            skip = next((int(a[1:]) for a in args if a.startswith("+") and a[1:].isdigit()), 0)
 +            if _more_pauses([f.strip('"') for f in files], skip, base):
 +                return True
 +    return False
@@ -196,7 +195,7 @@ index 706973ee4a..acbc9da6b6 100644
  # Request sandbox level; at Low the host shell runs, so never assume the isolated cmd profile.
  _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
      "unsloth_classifying_sandbox_level", default = None
-@@ -25203,6 +25383,11 @@ _CMD_MULTILINE_REFUSED = (
+@@ -25203,6 +25382,11 @@ _CMD_MULTILINE_REFUSED = (
      "Execution error: the Terminal runs cmd, which runs only the first line of a multi-line "
      "command. Send one line per call and chain dependent commands with &&."
  )
@@ -208,7 +207,7 @@ index 706973ee4a..acbc9da6b6 100644
  
  
  def _bash_exec(
-@@ -25251,6 +25436,15 @@ def _bash_exec(
+@@ -25251,6 +25435,15 @@ def _bash_exec(
          command = command.strip()
          if "\n" in command or "\r" in command:
              return _CMD_MULTILINE_REFUSED
