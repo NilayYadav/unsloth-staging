@@ -1,5 +1,5 @@
 diff --git a/studio/backend/core/inference/tools.py b/studio/backend/core/inference/tools.py
-index 706973ee4a..cebbe01f35 100644
+index 706973ee4a..26927bfc4a 100644
 --- a/studio/backend/core/inference/tools.py
 +++ b/studio/backend/core/inference/tools.py
 @@ -12,6 +12,7 @@ from collections import OrderedDict, deque
@@ -54,21 +54,9 @@ index 706973ee4a..cebbe01f35 100644
 +    return len(head.splitlines()) > skip
 +
 +
-+def _cmd_input_answers_more(name: str, base: "str | None") -> bool:
-+    """A file redirected into more answers its prompts when it holds a space or a newline."""
-+    path = _cmd_path(name, base)
-+    if path is None or not os.path.isfile(path):
-+        return False
-+    try:
-+        with open(path, "rb") as handle:
-+            head = handle.read(_MORE_PEEK_BYTES)
-+    except OSError:
-+        return False
-+    return b" " in head or b"\n" in head
-+
-+
-+def _more_pauses(names: "list[str]", skip: int, base: "str | None") -> bool:
-+    """more.com pauses after a file that printed text when another file follows; a missing file ends it."""
++def _more_pauses(names: "list[str]", skip: int, base: "str | None") -> "bool | None":
++    """True if more.com pauses after a file that printed text with another to follow; None if it
++    gives up on a missing file, which leaves it reading its input; False if it runs to the end."""
 +    paths: "list[str | None]" = []
 +    for name in names:
 +        if name.lower().rstrip(":") in _CMD_DEVICE_NAMES:
@@ -82,11 +70,11 @@ index 706973ee4a..cebbe01f35 100644
 +        else:
 +            hits = sorted(hit for hit in glob.glob(path) if os.path.isfile(hit))
 +            if not hits:
-+                return False
++                return None
 +            paths.extend(hits)
 +    for index, path in enumerate(paths):
 +        if path is not None and not os.path.isfile(path):
-+            return False
++            return None
 +        shows = path is None or _more_shows_text(path, skip if index == 0 else 0)
 +        if shows and index < len(paths) - 1:
 +            return True
@@ -125,6 +113,14 @@ index 706973ee4a..cebbe01f35 100644
 +            i += 1
 +        if console_stdin and not redirected_in and not piped_in:
 +            stdin_console = True
++        if (
++            stdin_file
++            and not stdin_console
++            and stdin_file.lower().rstrip(":") not in _CMD_DEVICE_NAMES
++        ):
++            source = _cmd_path(stdin_file, base)
++            if source is not None and not os.path.isfile(source):
++                continue
 +        if not operands:
 +            continue
 +        program, _, glued = operands[0].strip('"').partition("/")
@@ -147,10 +143,12 @@ index 706973ee4a..cebbe01f35 100644
 +        if name == "cmd" and any(f in ("/c", "/k") for f in flags):
 +            rest = args[next(i for i, a in enumerate(args) if a.lower() in ("/c", "/k")) + 1 :]
 +            nested = " ".join(rest)
-+            if len(rest) == 1 and len(nested) > 1 and nested[0] == nested[-1] == '"':
++            quoted = len(rest) == 1 and len(nested) > 1 and nested[0] == nested[-1] == '"'
++            if quoted:
 +                nested = nested[1:-1]
++            # The outer cmd consumes an escape only outside quotes.
 +            for placeholder, char in _CMD_UNESCAPES.items():
-+                nested = nested.replace(placeholder, char)
++                nested = nested.replace(placeholder, f"^{char}" if quoted else char)
 +            if _cmd_waits_for_a_key(nested, base, isolated, stdin_console):
 +                return True
 +            continue
@@ -184,10 +182,12 @@ index 706973ee4a..cebbe01f35 100644
 +        elif name == "sort" and isolated and len(files) == 1 and _is_cmd_console(files[0]):
 +            return True
 +        elif name == "more" and (len(files) > 1 or any(ch in f for f in files for ch in "*?")):
-+            if stdin_file and _cmd_input_answers_more(stdin_file, base):
-+                continue
 +            skip = next((int(a[1:]) for a in args if a.startswith("+") and a[1:].isdigit()), 0)
-+            if _more_pauses([f.strip('"') for f in files], skip, base):
++            pauses = _more_pauses([f.strip('"') for f in files], skip, base)
++            if pauses or (pauses is None and stdin_console):
++                return True
++        elif name == "more" and stdin_console and files:
++            if _more_pauses([f.strip('"') for f in files], 0, base) is None:
 +                return True
 +    return False
 +
