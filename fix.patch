@@ -1,5 +1,5 @@
 diff --git a/studio/backend/core/inference/tools.py b/studio/backend/core/inference/tools.py
-index 706973ee4a..97f4e9d7d5 100644
+index 706973ee4a..d29bc1d03f 100644
 --- a/studio/backend/core/inference/tools.py
 +++ b/studio/backend/core/inference/tools.py
 @@ -12,6 +12,7 @@ from collections import OrderedDict, deque
@@ -10,7 +10,7 @@ index 706973ee4a..97f4e9d7d5 100644
  import hashlib
  import io
  from html.parser import HTMLParser
-@@ -5842,6 +5843,180 @@ def _cmd_reading(command: str) -> str:
+@@ -5842,6 +5843,181 @@ def _cmd_reading(command: str) -> str:
      return _CMD_CONTROL_RE.sub(" & ", text)
  
  
@@ -54,8 +54,9 @@ index 706973ee4a..97f4e9d7d5 100644
 +    return len(head.splitlines()) > skip
 +
 +
-+def _more_pauses(names: "list[str]", skip: int, base: "str | None") -> bool:
-+    """more.com pauses after a file that printed text when another file follows; a missing file ends it."""
++def _more_pauses(names: "list[str]", skip: int, base: "str | None", console_input: bool) -> bool:
++    """more.com pauses after a file that printed text when another file follows; a missing file ends
++    it, but a wildcard under a missing folder makes it read its input, which may be the console."""
 +    paths: "list[str | None]" = []
 +    for name in names:
 +        if name.lower().rstrip(":") in _CMD_DEVICE_NAMES:
@@ -69,7 +70,7 @@ index 706973ee4a..97f4e9d7d5 100644
 +        else:
 +            hits = sorted(hit for hit in glob.glob(path) if os.path.isfile(hit))
 +            if not hits:
-+                return False
++                return console_input and not os.path.isdir(os.path.dirname(path))
 +            paths.extend(hits)
 +    for index, path in enumerate(paths):
 +        if path is not None and not os.path.isfile(path):
@@ -183,7 +184,7 @@ index 706973ee4a..97f4e9d7d5 100644
 +            return True
 +        elif name == "more" and (len(files) > 1 or any(ch in f for f in files for ch in "*?")):
 +            skip = next((int(a[1:]) for a in args if a.startswith("+") and a[1:].isdigit()), 0)
-+            if _more_pauses([f.strip('"') for f in files], skip, base):
++            if _more_pauses([f.strip('"') for f in files], skip, base, stdin_console):
 +                return True
 +    return False
 +
@@ -191,7 +192,7 @@ index 706973ee4a..97f4e9d7d5 100644
  # Request sandbox level; at Low the host shell runs, so never assume the isolated cmd profile.
  _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
      "unsloth_classifying_sandbox_level", default = None
-@@ -25203,6 +25378,11 @@ _CMD_MULTILINE_REFUSED = (
+@@ -25203,6 +25379,11 @@ _CMD_MULTILINE_REFUSED = (
      "Execution error: the Terminal runs cmd, which runs only the first line of a multi-line "
      "command. Send one line per call and chain dependent commands with &&."
  )
@@ -203,7 +204,7 @@ index 706973ee4a..97f4e9d7d5 100644
  
  
  def _bash_exec(
-@@ -25251,6 +25431,15 @@ def _bash_exec(
+@@ -25251,6 +25432,15 @@ def _bash_exec(
          command = command.strip()
          if "\n" in command or "\r" in command:
              return _CMD_MULTILINE_REFUSED

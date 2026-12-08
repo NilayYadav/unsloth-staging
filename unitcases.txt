@@ -12,8 +12,11 @@ cd out && curl -sSLO https://example.com/a.zip
 cd sub & cd sub & more a.txt,b.txt con:
 cd sub & more *.one
 cd sub & more +1 *.txt < ..\a.txt
+cd sub & more /S sub\* < con
 cd sub & more nonexist.txt s1.txt
 cd sub & more s1.txt s2.txt
+cmd /c "call copy /y con: "a b.txt" < a.txt"
+cmd /c "cmd /c more "a b.txt" b.txt & echo x"
 cmd /c "cmd /c more < con"
 cmd /c "more a.txt b.txt"
 cmd /c "type nul ^& more a.txt b.txt"
@@ -137,6 +140,8 @@ more big\file.log
 more con
 more con a.txt
 more empty.txt a.txt
+more nodir\*.txt
+more nodir\*.txt < con
 more nonexist.txt < con
 more nonexist.txt a.txt
 more nonexist.txt nonexist2.txt
