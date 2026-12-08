@@ -7,17 +7,24 @@ FOR %i IN (1) DO rmdir x
 IF exist x rmdir /s /q x
 MORE.COM a.txt b.txt
 call curl https://example.com
+cd nowhere & more a.txt b.txt
 cd out && curl -sSLO https://example.com/a.zip
+cd sub & more *.one
+cd sub & more nonexist.txt s1.txt
 cd sub & more s1.txt s2.txt
 cmd /c "more a.txt b.txt"
 cmd /c sort a.txt ^& more a.txt b.txt
 cmd /s /c more a.txt b.txt
+copy
+copy /b *.one con con:
 copy /b con x.txt
 copy a.txt b.txt
 copy a.txt con
 copy a.txt+con x.txt
 copy con
+copy con a.txt b.txt
 copy con x.txt
+copy con: a.txt,b.txt
 copy con: x.txt
 curl 'https://example.com'
 curl --proxy http://10.0.0.1:8080 https://example.com
@@ -72,6 +79,7 @@ findstr more a.txt b.txt
 findstr x < con
 findstr x con
 for %f in (a.txt b.txt) do @more %f
+for %f in (a.txt) do @more %f a.txt
 for %f in (a.txt) do @more %f b.txt
 for %i in (1) do curl https://example.com
 if "a"=="a" rmdir x
@@ -83,6 +91,7 @@ if cmdextversion 1 rmdir x
 if exist a.txt (more a.txt b.txt) else (echo no)
 if exist a.txt more a.txt b.txt
 mkdir out && curl -o out\a.zip https://example.com/a.zip
+more %UNSLOTH_TEST_UNSET_VAR% a.txt
 more *.none
 more *.one
 more *.txt
@@ -93,6 +102,7 @@ more /E +5 a.txt
 more /E /S a.txt b.txt
 more < a.txt
 more < con
+more ^< a.txt
 more a.txt
 more a.txt *.none
 more a.txt > con
@@ -121,18 +131,23 @@ more sub\*
 more urensoftware\index.html urensoftware\reports.html
 more/E a.txt b.txt
 more/e/s a.txt b.txt
+pushd sub && more *.txt
 r^m -rf x
 rem more a.txt b.txt
 set /p v= < con
 set /p v=<con
 set CURL_HOME=.&& curl https://example.com
 sort /o con a.txt
+sort /o out.txt con
+sort /o out.txt con a.txt
 sort < con
 sort con
+sort con a.txt
 start more a.txt b.txt
 type .\con
 type CON
 type CONIN$
+type a.txt & type b.txt
 type a.txt b.txt
 type a.txt b.txt | more
 type a.txt con

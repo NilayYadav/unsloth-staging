@@ -8,7 +8,9 @@ src = Path(os.environ["UNSLOTH_MXC_NATIVE_PACKAGE"]); dst = mxc_runtime._install
 dst.parent.mkdir(parents=True, exist_ok=True); shutil.copytree(src, dst, dirs_exist_ok=True)
 tools._windows_bash = lambda: None
 checker = tools._cmd_waits_for_a_key
-tools._cmd_waits_for_a_key = lambda *a, **k: False  # run exactly what main runs
+if profile == "cmd_fallback":
+    tools._windows_bash_userland_dirs = lambda: []
+    tools._resolve_trusted_windows_git = lambda: ("", "")
 kw = {"tool_execution_mode": "required"} if profile == "cmd_isolated" else {"disable_sandbox": True}
 assert tools._terminal_profile(profile != "cmd_isolated") == profile
 rng = random.Random(int(sys.argv[4]))
@@ -43,11 +45,16 @@ def fixture(d):
     (d / "empty.txt").write_text(""); (d / "one1.txt").write_text("o1\n")
     (d / "sub").mkdir(exist_ok=True)
     for n in ("s1.txt", "s2.txt"): (d / "sub" / n).write_text("s line 0\ns line 1\n")
+decided = {}
+for i, c in enumerate(cmds):
+    session = f"__LOCALID_fz_{profile}_{i}"
+    wd = tools._get_workdir(session); fixture(wd)
+    decided[i] = checker(c, wd)
+tools._cmd_waits_for_a_key = lambda *a, **k: False  # from here on, run exactly what main runs
 def run(ic):
     i, c = ic
     session = f"__LOCALID_fz_{profile}_{i}"
-    wd = tools._get_workdir(session); fixture(wd)
-    refused = checker(c, wd)
+    refused = decided[i]
     t = time.time()
     try:
         r = tools._bash_exec(c, None, 6, session, **kw)
@@ -62,5 +69,6 @@ for c, h, r, dt in res:
     k = ("hang" if h else "ok") + "/" + ("refused" if r else "allowed")
     tally[k] = tally.get(k, 0) + 1
     if h != r:
-        print(f"MISMATCH {profile} hang={h} refused={r} {dt}s {c!r}", flush=True)
+        cond = "COND" if ("&&" in c or "||" in c) else "PLAIN"
+        print(f"MISMATCH {profile} {cond} hang={h} refused={r} {dt}s {c!r}", flush=True)
 print(f"TALLY {profile} {len(res)} {tally}", flush=True)

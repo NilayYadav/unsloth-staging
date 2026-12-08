@@ -1,5 +1,5 @@
 diff --git a/studio/backend/core/inference/tools.py b/studio/backend/core/inference/tools.py
-index 706973ee4a..49c43acf47 100644
+index 706973ee4a..fc56b0b210 100644
 --- a/studio/backend/core/inference/tools.py
 +++ b/studio/backend/core/inference/tools.py
 @@ -12,6 +12,7 @@ from collections import OrderedDict, deque
@@ -10,7 +10,7 @@ index 706973ee4a..49c43acf47 100644
  import hashlib
  import io
  from html.parser import HTMLParser
-@@ -5842,6 +5843,134 @@ def _cmd_reading(command: str) -> str:
+@@ -5842,6 +5843,145 @@ def _cmd_reading(command: str) -> str:
      return _CMD_CONTROL_RE.sub(" & ", text)
  
  
@@ -20,15 +20,26 @@ index 706973ee4a..49c43acf47 100644
 +_CMD_ESCAPES = {"&": "", "|": "", "(": "", ")": "", "<": "", ">": ""}
 +_CMD_UNESCAPES = {v: k for k, v in _CMD_ESCAPES.items()}
 +_CMD_ESCAPE_RE = re.compile(r"\^([&|()<>])")
++_CMD_ENV_RE = re.compile(r"%([A-Za-z_][\w().-]*)%")
 +_CMD_CONSOLE_NAMES = frozenset({"con", "con:", "conin$"})
++_CMD_DEVICE_NAMES = frozenset({"con", "conin$", "nul", "aux", "prn"})
 +_CMD_STDIN_READERS = frozenset({"more", "sort", "find", "findstr"})
 +_CMD_SORT_VALUE_FLAGS = frozenset({"/o", "/t", "/l", "/m", "/rec", "/+"})
-+_CMD_CHDIR_RE = re.compile(r"(?i)(?<![^\s&|()@])(?:cd|chdir|pushd|popd)(?=[\s\\/.:]|$)")
 +_MORE_PEEK_BYTES = 1 << 16
 +
 +
 +def _is_cmd_console(word: str) -> bool:
 +    return word.strip('"').lower() in _CMD_CONSOLE_NAMES
++
++
++def _cmd_path(name: str, base: "str | None") -> "str | None":
++    """Host path cmd would open for ``name``; None when it depends on a loop variable or an unknown cwd."""
++    if re.search(r"%[^%]*$|![^!]*!", _CMD_ENV_RE.sub("", name)):
++        return None
++    local = name.replace("\\", os.sep)
++    if ntpath.isabs(name) or ntpath.splitdrive(name)[0]:
++        return local
++    return None if base is None else os.path.join(base, local)
 +
 +
 +def _more_shows_text(path: str, skip: int) -> bool:
@@ -47,25 +58,19 @@ index 706973ee4a..49c43acf47 100644
 +    """more.com pauses after a file that printed text when another file follows; a missing file ends it."""
 +    paths: "list[str | None]" = []
 +    for name in names:
-+        local = name.replace("\\", os.sep)
-+        rooted = ntpath.isabs(name) or ntpath.splitdrive(name)[0]
-+        if "%" in name or "!" in name:
-+            paths.append(None)
-+        elif any(ch in name for ch in "*?"):
-+            if base is None and not rooted:
-+                return True
-+            hits = sorted(
-+                hit
-+                for hit in glob.glob(local if rooted else os.path.join(base, local))
-+                if os.path.isfile(hit)
-+            )
++        if name.lower().rstrip(":") in _CMD_DEVICE_NAMES:
++            paths.append("")
++            continue
++        path = _cmd_path(name, base)
++        if not any(ch in name for ch in "*?"):
++            paths.append(path)
++        elif path is None:
++            return True
++        else:
++            hits = sorted(hit for hit in glob.glob(path) if os.path.isfile(hit))
 +            if not hits:
 +                return False
 +            paths.extend(hits)
-+        elif name.lower().rstrip(":") in ("con", "nul", "conin$", "aux", "prn"):
-+            paths.append("")
-+        else:
-+            paths.append(None if base is None and not rooted else (local if rooted else os.path.join(base, local)))
 +    for index, path in enumerate(paths):
 +        if path is not None and not os.path.isfile(path):
 +            return False
@@ -77,12 +82,10 @@ index 706973ee4a..49c43acf47 100644
 +
 +def _cmd_waits_for_a_key(command: str, workdir: "str | None" = None) -> bool:
 +    """True when cmd would block on the keyboard: `more` pausing between files, or reading the console."""
-+    text = _cmd_reading(_CMD_ESCAPE_RE.sub(lambda m: _CMD_ESCAPES[m.group(1)], command))
-+    moved = False
-+    for segment in _CMD_SEGMENT_RE.findall(text):
-+        base = None if moved else workdir
-+        if _CMD_CHDIR_RE.search(segment):
-+            moved = True
++    text = _CMD_ESCAPE_RE.sub(lambda m: _CMD_ESCAPES[m.group(1)], command)
++    text = _CMD_ENV_RE.sub(lambda m: os.environ.get(m.group(1), m.group(0)), text)
++    base = workdir
++    for segment in _CMD_SEGMENT_RE.findall(_cmd_reading(text)):
 +        words = _CMD_WORD_RE.findall(segment)
 +        operands, stdin_console, i = [], False, 0
 +        while i < len(words):
@@ -100,6 +103,12 @@ index 706973ee4a..49c43acf47 100644
 +        name = ntpath.splitext(ntpath.basename(program))[0].lower()
 +        args = ([f"/{glued}"] if glued else []) + operands[1:]
 +        flags = [a.lower() for a in args if a.startswith("/")]
++        if name in ("cd", "chdir", "pushd", "popd"):
++            target = " ".join(a for a in args if not a.startswith("/")).strip('"')
++            if name == "popd" or target:
++                path = _cmd_path(target, base) if target else None
++                base = path if path is not None and os.path.isdir(path) else None
++            continue
 +        if name == "cmd" and any(f in ("/c", "/k") for f in flags):
 +            rest = args[next(i for i, a in enumerate(args) if a.lower() in ("/c", "/k")) + 1 :]
 +            nested = " ".join(rest)
@@ -128,10 +137,12 @@ index 706973ee4a..49c43acf47 100644
 +        ):
 +            return True
 +        if name == "copy":
-+            sources = files[:-1] if len(files) > 1 else files
-+            if any(_is_cmd_console(part) for f in sources for part in f.split("+")):
++            parts = [p for f in files for p in re.split(r"[,;]", f) if p]
++            if parts and len(parts) <= 2 and any(_is_cmd_console(src) for src in parts[0].split("+")):
 +                return True
-+        elif name in ("type", "sort") and any(_is_cmd_console(f) for f in files):
++        elif name == "type" and any(_is_cmd_console(f) for f in files):
++            return True
++        elif name == "sort" and len(files) == 1 and _is_cmd_console(files[0]):
 +            return True
 +        elif name == "more" and (len(files) > 1 or any(ch in f for f in files for ch in "*?")):
 +            skip = next(
@@ -145,7 +156,7 @@ index 706973ee4a..49c43acf47 100644
  # Request sandbox level; at Low the host shell runs, so never assume the isolated cmd profile.
  _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
      "unsloth_classifying_sandbox_level", default = None
-@@ -25203,6 +25332,11 @@ _CMD_MULTILINE_REFUSED = (
+@@ -25203,6 +25343,11 @@ _CMD_MULTILINE_REFUSED = (
      "Execution error: the Terminal runs cmd, which runs only the first line of a multi-line "
      "command. Send one line per call and chain dependent commands with &&."
  )
@@ -157,12 +168,17 @@ index 706973ee4a..49c43acf47 100644
  
  
  def _bash_exec(
-@@ -25251,6 +25385,8 @@ def _bash_exec(
+@@ -25251,6 +25396,13 @@ def _bash_exec(
          command = command.strip()
          if "\n" in command or "\r" in command:
              return _CMD_MULTILINE_REFUSED
-+    if profile in _CMD_PROFILES and _cmd_waits_for_a_key(command, _tool_workdir_for_guard(session_id)):
-+        return _CMD_KEYPRESS_REFUSED
++    if profile in _CMD_PROFILES:
++        try:
++            waits = _cmd_waits_for_a_key(command, _tool_workdir_for_guard(session_id))
++        except (OSError, ValueError, RecursionError):
++            waits = False
++        if waits:
++            return _CMD_KEYPRESS_REFUSED
  
      # Block dangerous commands (skipped when the sandbox is disabled)
      contained: set[str] = set()

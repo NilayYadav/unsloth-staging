@@ -43,4 +43,4 @@ jobs:
         shell: bash
         run: |
           W=$(cygpath -w "$PWD")
-          UNSLOTH_STUDIO_HOME="$RUNNER_TEMP\\home_fz" python harness/fuzz2.py "$W\\main" ${{ matrix.profile }} 450 ${{ matrix.seed }} "$W\\harness\\corpus.txt" "$W\\harness\\expcases.txt" "$W\\harness\\unitcases.txt"
+          UNSLOTH_STUDIO_HOME="$RUNNER_TEMP\\home_fz" python harness/fuzz2.py "$W\\main" ${{ matrix.profile }} 500 ${{ matrix.seed }} "$W\\harness\\corpus.txt" "$W\\harness\\expcases.txt" "$W\\harness\\unitcases.txt"
