@@ -77,9 +77,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-15-intel, allow_working: git}
           - {os: macos-26-intel, allow_working: git}
-          - {os: macos-15, allow_working: ''}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -181,6 +179,12 @@ jobs:
           ps -o pid,arch,comm -p "$APP_PID" 2>/dev/null || true
           if kill -0 "$APP_PID" 2>/dev/null; then
             echo "app still running after 90s (pid $APP_PID)"
+            ps -axo pid,ppid,stat,etime,%cpu,command | grep -i -E "unsloth|WebKit|WebContent|python" | grep -v grep | cut -c1-220 || true
+            /usr/bin/sample "$APP_PID" 5 -file logs/app-sample.txt >/dev/null 2>&1 || true
+            for p in $(pgrep -f com.apple.WebKit || true); do /usr/bin/sample "$p" 3 -file "logs/webkit-$p-sample.txt" >/dev/null 2>&1 || true; done
+            log show --last 3m --style compact --predicate 'process == "unsloth-studio" OR process BEGINSWITH "com.apple.WebKit" OR sender CONTAINS "WebKit"' > logs/syslog.txt 2>&1 || true
+            wc -l logs/syslog.txt || true
+            grep -m 40 -E "Thread_|main thread|Call graph" -A 25 logs/app-sample.txt | head -120 || true
             kill -TERM "$APP_PID" 2>/dev/null || true
           else
             rc=0
