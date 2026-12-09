@@ -9,10 +9,13 @@ g=ET.SubElement(root,'PropertyGroup')
 for k,v in dict(TargetFramework='netstandard2.1',LangVersion='latest',NoWarn='0649').items():
     ET.SubElement(g,k).text=v
 group=ET.SubElement(root,'ItemGroup')
-files={}
-for p in sorted(Path('.').rglob('Unity*.dll'),key=lambda p:len(str(p))):
-    if p.name.startswith(('UnityEditor','UnityEngine')):
-        files.setdefault(p.stem,p)
+# The parent Managed directory contains complete legacy assemblies. Their
+# modular counterparts, including the forwarding facades, live together here.
+module_dir, = [
+    p.parent for p in Path('.').rglob('UnityEngine.CoreModule.dll')
+    if p.parent.parts[-4:] == ('Editor', 'Data', 'Managed', 'UnityEngine')
+]
+files = {p.stem: p for p in module_dir.glob('Unity*.dll')}
 assert len(files)>50, f'Expected Unity reference assemblies, got {len(files)}'
 for key,path in files.items():
     a=ET.SubElement(group,'Reference',Include=key)
