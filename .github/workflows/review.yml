@@ -1,0 +1,76 @@
+name: Editor preview runtime review
+on:
+  push:
+    branches: [editor-preview-runtime-review-dec-nine]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        editor: [godot, blender]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: unslothai/unsloth
+          ref: 9e3fdfc1c8aca23552ca281f9b9a326e4976f25c
+          path: source
+          persist-credentials: false
+          sparse-checkout: studio/backend
+      - name: Install probe dependencies on runner
+        run: |
+          python3 -m venv "$RUNNER_TEMP/testenv"
+          "$RUNNER_TEMP/testenv/bin/pip" -q install fastapi uvicorn httpx pillow PyJWT structlog pyyaml platformdirs requests
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y xvfb xauth libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libgl1-mesa-dri
+      - name: Run pinned adapter in native editor with a real viewer
+        env:
+          EDITOR_KIND: ${{ matrix.editor }}
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          PYTHONPATH: ${{ github.workspace }}/source/studio/backend
+        run: |
+          cd "$RUNNER_TEMP"
+          if [[ "$EDITOR_KIND" == godot ]]; then
+            curl -fsSL --retry 2 https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip -o native.zip
+            unzip -q native.zip
+            export EDITOR_BIN="$RUNNER_TEMP/Godot_v4.7.2-stable_linux.x86_64"
+          else
+            curl -fsSL --retry 2 https://download.blender.org/release/Blender4.5/blender-4.5.17-linux-x64.tar.xz | tar -xJ
+            export EDITOR_BIN="$RUNNER_TEMP/blender-4.5.17-linux-x64/blender"
+          fi
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$RUNNER_TEMP/testenv/bin/python" "$GITHUB_WORKSPACE/${EDITOR_KIND}_probe.py"
+      - if: failure()
+        run: tail -80 "$RUNNER_TEMP/"*-native.log || true
+  unity:
+    name: Compile Unity preview against Unity 6 editor assemblies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch official Unity assemblies and compile the exact adapter
+        run: |
+          mkdir "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          curl -fsSL --retry 2 --max-time 840 https://download.unity3d.com/download_unity/f99f05b3e950/LinuxEditorInstaller/Unity-6000.0.62f1.tar.xz | tar -xJ --wildcards --no-anchored 'Data/Managed/*.dll'
+          curl -fsSLo UnslothLivePreview.cs https://raw.githubusercontent.com/unslothai/unsloth/9e3fdfc1c8aca23552ca281f9b9a326e4976f25c/studio/backend/integrations/editor_preview/unity/Assets/Editor/UnslothLivePreview.cs
+          python3 "$GITHUB_WORKSPACE/compile_unity.py"
+  roblox:
+    name: Roblox adapter bytecode compilation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          curl -fsSL --retry 2 https://github.com/luau-lang/luau/releases/download/0.749/luau-ubuntu.zip -o "$RUNNER_TEMP/luau.zip"
+          unzip -q "$RUNNER_TEMP/luau.zip" -d "$RUNNER_TEMP/luau"
+          curl -fsSLo preview.lua https://raw.githubusercontent.com/unslothai/unsloth/9e3fdfc1c8aca23552ca281f9b9a326e4976f25c/studio/backend/integrations/editor_preview/roblox/UnslothLivePreview.plugin.lua
+          "$RUNNER_TEMP/luau/luau-compile" --binary preview.lua > preview.bytecode
+          test -s preview.bytecode
+          wc -c preview.bytecode
