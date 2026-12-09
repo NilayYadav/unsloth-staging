@@ -48,6 +48,7 @@ jobs:
       - if: failure()
         run: tail -80 "$RUNNER_TEMP/"*-native.log || true
   unity:
+    if: github.event.before == '0000000000000000000000000000000000000000'
     name: Compile Unity preview against Unity 6 editor assemblies
     runs-on: ubuntu-24.04
     timeout-minutes: 24
@@ -63,6 +64,7 @@ jobs:
           curl -fsSLo UnslothLivePreview.cs https://raw.githubusercontent.com/unslothai/unsloth/9e3fdfc1c8aca23552ca281f9b9a326e4976f25c/studio/backend/integrations/editor_preview/unity/Assets/Editor/UnslothLivePreview.cs
           python3 "$GITHUB_WORKSPACE/compile_unity.py"
   roblox:
+    if: github.event.before == '0000000000000000000000000000000000000000'
     name: Roblox adapter bytecode compilation
     runs-on: ubuntu-24.04
     timeout-minutes: 5

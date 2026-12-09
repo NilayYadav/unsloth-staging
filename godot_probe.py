@@ -3,7 +3,8 @@ from pathlib import Path
 import httpx, uvicorn
 from fastapi import FastAPI, Request
 from PIL import Image
-from routes import editor_preview as ep
+sys.path.insert(0, str(Path(os.environ['PYTHONPATH'])/'routes'))
+import editor_preview as ep
 out = Path(os.environ['RUNNER_TEMP'])
 project = out/'scene'
 project.mkdir(exist_ok=True)
