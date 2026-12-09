@@ -1,7 +1,7 @@
 name: Editor preview runtime review
 on:
   push:
-    branches: [editor-preview-runtime-review-dec-nine]
+    branches: [editor-preview-merge-verification]
 permissions:
   contents: read
 jobs:
@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: unslothai/unsloth
-          ref: 9e3fdfc1c8aca23552ca281f9b9a326e4976f25c
+          ref: 433e1fbe11a66d5c99b5660d7c19f4d84a9ff526
           path: source
           persist-credentials: false
           sparse-checkout: studio/backend
@@ -61,7 +61,7 @@ jobs:
           mkdir "$RUNNER_TEMP/sdk"
           cd "$RUNNER_TEMP/sdk"
           curl -fsSL --retry 2 --max-time 840 https://download.unity3d.com/download_unity/f99f05b3e950/LinuxEditorInstaller/Unity-6000.0.62f1.tar.xz | tar -xJ --wildcards --no-anchored 'Data/Managed/*.dll'
-          curl -fsSLo UnslothLivePreview.cs https://raw.githubusercontent.com/unslothai/unsloth/9e3fdfc1c8aca23552ca281f9b9a326e4976f25c/studio/backend/integrations/editor_preview/unity/Assets/Editor/UnslothLivePreview.cs
+          curl -fsSLo UnslothLivePreview.cs https://raw.githubusercontent.com/unslothai/unsloth/433e1fbe11a66d5c99b5660d7c19f4d84a9ff526/studio/backend/integrations/editor_preview/unity/Assets/Editor/UnslothLivePreview.cs
           python3 "$GITHUB_WORKSPACE/compile_unity.py"
   roblox:
     if: github.event.before == '0000000000000000000000000000000000000000'
@@ -72,7 +72,7 @@ jobs:
       - run: |
           curl -fsSL --retry 2 https://github.com/luau-lang/luau/releases/download/0.749/luau-ubuntu.zip -o "$RUNNER_TEMP/luau.zip"
           unzip -q "$RUNNER_TEMP/luau.zip" -d "$RUNNER_TEMP/luau"
-          curl -fsSLo preview.lua https://raw.githubusercontent.com/unslothai/unsloth/9e3fdfc1c8aca23552ca281f9b9a326e4976f25c/studio/backend/integrations/editor_preview/roblox/UnslothLivePreview.plugin.lua
+          curl -fsSLo preview.lua https://raw.githubusercontent.com/unslothai/unsloth/433e1fbe11a66d5c99b5660d7c19f4d84a9ff526/studio/backend/integrations/editor_preview/roblox/UnslothLivePreview.plugin.lua
           "$RUNNER_TEMP/luau/luau-compile" --binary preview.lua > preview.bytecode
           test -s preview.bytecode
           wc -c preview.bytecode
