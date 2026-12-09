@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: unslothai/unsloth
-          ref: 7652ff9c6e1f91cd192314fa49676f1220fea2ca
+          ref: 8f3d112113ab23dce2ad1809080de0e46d25ea2c
           path: source
           persist-credentials: false
           sparse-checkout: studio/backend
@@ -65,7 +65,7 @@ jobs:
           mkdir "$RUNNER_TEMP/sdk"
           cd "$RUNNER_TEMP/sdk"
           curl -fsSL --retry 2 --max-time 840 https://download.unity3d.com/download_unity/f99f05b3e950/LinuxEditorInstaller/Unity-6000.0.62f1.tar.xz | tar -xJ --wildcards --no-anchored 'Data/Managed/*.dll'
-          curl -fsSLo UnslothLivePreview.cs https://raw.githubusercontent.com/unslothai/unsloth/7652ff9c6e1f91cd192314fa49676f1220fea2ca/studio/backend/integrations/editor_preview/unity/Assets/Editor/UnslothLivePreview.cs
+          curl -fsSLo UnslothLivePreview.cs https://raw.githubusercontent.com/unslothai/unsloth/8f3d112113ab23dce2ad1809080de0e46d25ea2c/studio/backend/integrations/editor_preview/unity/Assets/Editor/UnslothLivePreview.cs
           python3 "$GITHUB_WORKSPACE/compile_unity.py"
   roblox:
     name: Roblox adapter bytecode compilation
@@ -75,7 +75,7 @@ jobs:
       - run: |
           curl -fsSL --retry 2 https://github.com/luau-lang/luau/releases/download/0.749/luau-ubuntu.zip -o "$RUNNER_TEMP/luau.zip"
           unzip -q "$RUNNER_TEMP/luau.zip" -d "$RUNNER_TEMP/luau"
-          curl -fsSLo preview.lua https://raw.githubusercontent.com/unslothai/unsloth/7652ff9c6e1f91cd192314fa49676f1220fea2ca/studio/backend/integrations/editor_preview/roblox/UnslothLivePreview.plugin.lua
+          curl -fsSLo preview.lua https://raw.githubusercontent.com/unslothai/unsloth/8f3d112113ab23dce2ad1809080de0e46d25ea2c/studio/backend/integrations/editor_preview/roblox/UnslothLivePreview.plugin.lua
           "$RUNNER_TEMP/luau/luau-compile" --binary preview.lua > preview.bytecode
           test -s preview.bytecode
           wc -c preview.bytecode
@@ -91,7 +91,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: unslothai/unsloth
-          ref: 7652ff9c6e1f91cd192314fa49676f1220fea2ca
+          ref: 8f3d112113ab23dce2ad1809080de0e46d25ea2c
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -106,3 +106,22 @@ jobs:
         working-directory: studio/frontend
       - run: npm run bundle:check
         working-directory: studio/frontend
+  backend:
+    name: Managed editors and preview API (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: unslothai/unsloth
+          ref: 8f3d112113ab23dce2ad1809080de0e46d25ea2c
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install "pytest<9.2" pytest-asyncio fastapi uvicorn httpx pillow PyJWT structlog PyYAML platformdirs requests "fastmcp>=4.1.5,<5" python-multipart sqlalchemy psutil huggingface-hub numpy
+      - run: python -m pytest -q -rs studio/backend/tests/test_editor_preview.py studio/backend/tests/test_preauth_body_cap.py studio/backend/tests/test_editor_mcp_managed.py studio/backend/tests/test_blender_managed.py
