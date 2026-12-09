@@ -41,7 +41,12 @@ jobs:
             unzip -q native.zip
             export EDITOR_BIN="$RUNNER_TEMP/Godot_v4.7.2-stable_linux.x86_64"
           else
-            curl -fsSL --retry 2 https://download.blender.org/release/Blender4.5/blender-4.5.17-linux-x64.tar.xz | tar -xJ
+            archive=blender-4.5.17-linux-x64.tar.xz
+            for mirror in https://download.blender.org https://mirrors.ocf.berkeley.edu/blender https://ftp.nluug.nl/pub/graphics/blender; do
+              curl -fsSL --retry 2 "$mirror/release/Blender4.5/$archive" -o "$archive" && break
+            done
+            echo "b7d09d1aa7c346fed1e56390e815dbf1589d47324734fbad9e2007fe75ca0b8d  $archive" | sha256sum -c -
+            tar -xJf "$archive"
             export EDITOR_BIN="$RUNNER_TEMP/blender-4.5.17-linux-x64/blender"
           fi
           xvfb-run -a -s '-screen 0 1600x1000x24' "$RUNNER_TEMP/testenv/bin/python" "$GITHUB_WORKSPACE/${EDITOR_KIND}_probe.py"
