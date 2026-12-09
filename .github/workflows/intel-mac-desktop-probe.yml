@@ -78,6 +78,7 @@ jobs:
       matrix:
         include:
           - {os: macos-26-intel, allow_working: git}
+          - {os: macos-26, allow_working: ''}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -164,6 +165,16 @@ jobs:
           if [ -f ./clean-machine.env ]; then
             bash .github/scripts/clean-machine-assert.sh absent nodylibtool
           fi
+
+      - name: Control - does macOS icon service answer any app here?
+        run: |
+          pgrep -l -f iconservices || echo "no iconservices process running"
+          t0=$(date +%s)
+          rc=0
+          perl -e 'alarm 45; exec @ARGV' osascript -l JavaScript \
+            -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.iconForFile("/Applications/Safari.app").size.width' || rc=$?
+          echo "control icon lookup rc=$rc after $(( $(date +%s) - t0 ))s (142 = timed out at 45s)"
+          pgrep -l -f iconservices || true
 
       - name: Launch and prove it stays up
         run: |
