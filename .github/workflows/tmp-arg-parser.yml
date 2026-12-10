@@ -1,0 +1,40 @@
+name: llama.cpp arg parser test
+on:
+  push:
+    branches: [llamacpp-arg-parser-ci]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        arm: [fix, base]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: NilayYadav/llama.cpp
+          ref: e598d995af5a1be5bbef5296c4d0007956dd877d
+          fetch-depth: 2
+      - if: matrix.arm == 'base'
+        shell: bash
+        run: git checkout HEAD~1 -- common/arg.cpp
+      - shell: bash
+        run: |
+          cmake -B build -DLLAMA_BUILD_TESTS=ON -DLLAMA_OPENSSL=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --target test-arg-parser -j 4
+      - shell: bash
+        run: |
+          bin=$(find build -name 'test-arg-parser*' -type f \( -perm -u+x -o -name '*.exe' \) | head -1)
+          echo "binary: $bin"
+          set +e
+          "$bin" > out.txt 2>&1
+          rc=$?
+          set -e
+          grep -n "scaled\|ssert" out.txt || true
+          echo "exit code: $rc"
+          if [ "${{ matrix.arm }}" = "fix" ]; then
+            [ $rc -eq 0 ]
+          else
+            [ $rc -ne 0 ]
+          fi
