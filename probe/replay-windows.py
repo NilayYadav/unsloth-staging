@@ -36,7 +36,9 @@ FILES = [
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, required=True)
-    out = ap.parse_args().out.resolve()
+    ap.add_argument("--studio-backend", type=Path, help="studio/backend from the v0.1.932-beta release")
+    args = ap.parse_args()
+    out = args.out.resolve()
     if sys.platform != "win32":
         ap.error("This replay requires a Windows host")
     out.mkdir(parents=True, exist_ok=True)
@@ -69,6 +71,11 @@ def main():
                         "--fixed", binaries / "llama-server.exe", "--exporter", binaries / "llama-export-lora.exe",
                         "--model", work / "base.gguf", "--adapter", work / "adapter.gguf",
                         "--studio-parser", work / "studio.mts", "--out", out], check=True)
+        if args.studio_backend:
+            subprocess.run([sys.executable, HERE / "verify-studio-load.py", "--backend", args.studio_backend.resolve(),
+                            "--stock", stock / "llama-server.exe", "--fixed", binaries / "llama-server.exe",
+                            "--model", work / "base.gguf", "--adapter", work / "adapter.gguf",
+                            "--studio-parser", work / "studio.mts", "--out", out], check=True)
         with (out / "parser-suite-patched.log").open("wb") as trace:
             subprocess.run([binaries / "test-arg-parser.exe"], stdout=trace,
                            stderr=subprocess.STDOUT, cwd=work, check=True, timeout=180)
