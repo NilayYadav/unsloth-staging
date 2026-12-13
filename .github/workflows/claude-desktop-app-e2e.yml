@@ -1,0 +1,154 @@
+name: Claude Desktop app e2e (staging)
+
+on:
+  push:
+    branches: [ 'e2e-claude-desktop-app*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 170
+    defaults:
+      run:
+        shell: bash
+    env:
+      E2E_OUT: ${{ github.workspace }}/e2e-out
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Unsloth Studio from the branch (CPU)
+        if: runner.os == 'macOS'
+        timeout-minutes: 40
+        run: |
+          mkdir -p e2e-out
+          ./install.sh --local --no-torch > e2e-out/install.log 2>&1 || { tail -80 e2e-out/install.log; exit 1; }
+          tail -5 e2e-out/install.log
+          echo "UNSLOTH_BIN=$HOME/.unsloth/studio/unsloth_studio/bin/unsloth" >> "$GITHUB_ENV"
+          echo "STUDIO_PY=$HOME/.unsloth/studio/unsloth_studio/bin/python" >> "$GITHUB_ENV"
+
+      - name: Install Unsloth Studio from the branch (CPU)
+        if: runner.os == 'Windows'
+        timeout-minutes: 40
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path e2e-out | Out-Null
+          $child = '$ErrorActionPreference = ''Stop''; $ProgressPreference = ''SilentlyContinue''; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
+          pwsh -NoProfile -ExecutionPolicy Bypass -Command $child *> e2e-out/install.log
+          if ($LASTEXITCODE -ne 0) { Get-Content e2e-out/install.log -Tail 80; throw "install failed" }
+          Get-Content e2e-out/install.log -Tail 5
+          "UNSLOTH_BIN=$env:USERPROFILE\.unsloth\studio\bin\unsloth.exe" >> $env:GITHUB_ENV
+          "STUDIO_PY=$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe" >> $env:GITHUB_ENV
+
+      - name: Main arm (merge base) - --app is not a Claude option there
+        run: |
+          base=$(cat ci-e2e/BASE)
+          git worktree add -q --detach ../main-arm "$base"
+          cd ../main-arm
+          {
+            echo "main arm: $(git rev-parse --short HEAD)"
+            COLUMNS=200 PYTHONPATH="$PWD" "$STUDIO_PY" -m unsloth_cli start claude --help | grep -c -- '--app' || true
+          } 2>&1 | tee "$E2E_OUT/main-arm-help.txt"
+          cd "$GITHUB_WORKSPACE"
+          echo "branch: $(git rev-parse --short HEAD)" | tee "$E2E_OUT/branch-help.txt"
+          COLUMNS=200 "$UNSLOTH_BIN" start claude --help > "$E2E_OUT/branch-help-full.txt" 2>&1 || true
+          "$STUDIO_PY" -c "import unsloth_cli; print(unsloth_cli.__file__)" | tee -a "$E2E_OUT/branch-help.txt"
+          grep -A3 -- '--app' "$E2E_OUT/branch-help-full.txt" | tee -a "$E2E_OUT/branch-help.txt" || true
+
+      - name: Start Studio and load a 64K-context GGUF
+        timeout-minutes: 30
+        run: |
+          echo "STUDIO_LOG=$E2E_OUT/studio.log" >> "$GITHUB_ENV"
+          nohup "$UNSLOTH_BIN" studio -H 127.0.0.1 -p 8888 > "$E2E_OUT/studio.log" 2>&1 &
+          for i in $(seq 1 120); do curl -sf http://127.0.0.1:8888/api/health >/dev/null && break; sleep 3; done
+          curl -sf http://127.0.0.1:8888/api/health | head -c 300; echo
+          COLUMNS=200 "$UNSLOTH_BIN" start claude --model unsloth/Llama-3.2-1B-Instruct-GGUF --gguf-variant Q4_K_M --max-seq-length 65536 --no-launch > "$E2E_OUT/load.log" 2>&1 || { grep -viE 'sk-unsloth|AUTH_TOKEN|API_KEY|export |unset ' "$E2E_OUT/load.log" ; exit 1; }
+          grep -viE 'sk-unsloth|AUTH_TOKEN|API_KEY|export |unset ' "$E2E_OUT/load.log" | cut -c1-200 | head
+
+      - name: Main arm (merge base) - --app reaches Claude Code, not Claude Desktop
+        run: |
+          cd ../main-arm
+          COLUMNS=200 PYTHONPATH="$PWD" "$STUDIO_PY" -m unsloth_cli start claude --app --no-launch 2>&1 | grep -viE 'sk-unsloth|AUTH_TOKEN|API_KEY|export |unset ' | cut -c1-400 | tee "$E2E_OUT/main-arm-app.txt"
+
+      - name: Install Claude Desktop (macOS, Homebrew cask of the official zip)
+        if: runner.os == 'macOS'
+        run: |
+          brew install --cask claude
+          # Gatekeeper asks once before the first launch of a downloaded app; a person clicks Open.
+          xattr -dr com.apple.quarantine /Applications/Claude.app
+          brew install cliclick
+          defaults read /Applications/Claude.app/Contents/Info.plist CFBundleIdentifier
+          defaults read /Applications/Claude.app/Contents/Info.plist CFBundleShortVersionString
+
+      - name: Install Claude Desktop (Windows, official MSIX)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri 'https://claude.ai/api/desktop/win32/x64/msix/latest/redirect' -OutFile "$env:RUNNER_TEMP\Claude.msix"
+          Add-AppxPackage -Path "$env:RUNNER_TEMP\Claude.msix"
+          Get-AppxPackage -Name Claude | Format-List Name, PackageFamilyName, Version, InstallLocation
+
+      - name: First launch of Claude Desktop (normal mode)
+        timeout-minutes: 5
+        run: |
+          E2E_OUT="$E2E_OUT/first" STUDIO_LOG="$E2E_OUT/studio.log" "$STUDIO_PY" ci-e2e/claude_desktop_e2e.py --first-launch
+
+      - name: End-to-end flows
+        timeout-minutes: 110
+        run: |
+          "$STUDIO_PY" ci-e2e/claude_desktop_e2e.py 2>&1 | tee "$E2E_OUT/e2e.log"
+          "$STUDIO_PY" - <<'EOF'
+          import json, os, sys
+          r = json.load(open(os.path.join(os.environ["E2E_OUT"], "results.json")))
+          for k, v in r.items():
+              print(("PASS" if v["pass"] else "FAIL"), k)
+          sys.exit(0 if r and all(v["pass"] for v in r.values()) else 1)
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-${{ matrix.os }}
+          retention-days: 2
+          path: |
+            e2e-out/results.json
+            e2e-out/*.png
+
+  cli:
+    name: CLI tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    env:
+      PYTHONUTF8: '1'
+      UNSLOTH_NO_TORCH: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest typer pyyaml pydantic rich psutil requests
+      - run: python -m pytest -q -rs --tb=short unsloth_cli/tests/test_start_app.py unsloth_cli/tests/test_claude_app_policy.py unsloth_cli/tests/test_claude_app_routing.py

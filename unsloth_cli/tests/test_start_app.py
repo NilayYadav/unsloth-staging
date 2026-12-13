@@ -15,7 +15,6 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 import pytest
-import typer.testing
 from typer.testing import CliRunner
 
 import unsloth_cli.commands.start as start
@@ -44,6 +43,8 @@ def studio(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
     monkeypatch.delenv("CODEX_HOME", raising = False)
     monkeypatch.delenv("UNSLOTH_API_KEY", raising = False)
+    monkeypatch.delenv("UNSLOTH_STUDIO_URL", raising = False)
+    monkeypatch.setattr("unsloth_cli._claude_desktop_policy._managed_keys", set)
     for name in ("OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "OPENCLAW_HOME", "OPENCLAW_PROFILE"):
         monkeypatch.delenv(name, raising = False)
     server = {"calls": [], "keys": {CLI_KEY, APP_KEY}, "minted": 0}
@@ -1266,15 +1267,21 @@ def claude_app(studio, monkeypatch):
     monkeypatch.setitem(MODEL, "context_length", 65536)
     studio["pids"], studio["quit"] = [], []
     monkeypatch.setattr(start, "_claude_app_pids", lambda: list(studio["pids"]))
+    monkeypatch.setattr(start, "_claude_linux_main_pid", lambda pids: pids[0])
 
     def run(command, **kwargs):
-        if command[0] in ("osascript", "pkill", "taskkill"):
+        if command[0] in ("osascript", "kill", "taskkill"):
             studio["quit"].append(command)
             studio["pids"].clear()
         return start.subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(start.subprocess, "run", run)
-    monkeypatch.setattr(start, "_open_claude_app", lambda: studio.__setitem__("opened", 1))
+
+    def open_desktop():
+        studio["opened"] = 1
+        return {4243}
+
+    monkeypatch.setattr(start, "_open_claude_app", open_desktop)
     studio["library"] = root / "configLibrary"
     return studio
 
@@ -1306,9 +1313,11 @@ def test_claude_app_switches_the_desktop_app_while_running_and_back_on_exit(clau
     assert seen["profile"]["inferenceProvider"] == "gateway"
     assert seen["profile"]["inferenceGatewayBaseUrl"] == BASE
     assert seen["profile"]["inferenceGatewayApiKey"] == APP_KEY
-    assert seen["profile"]["inferenceModels"] == [
-        {"name": "claude-unsloth", "labelOverride": MODEL["id"]}
-    ]
+    [model] = seen["profile"]["inferenceModels"]
+    assert model["name"].startswith("claude-unsloth-")
+    assert model["labelOverride"] == MODEL["id"]
+    assert "Before sending prompts" in result.output
+    assert "Claude Desktop is on" not in result.output
     assert seen["profile"]["modelDiscoveryEnabled"] is False
     assert "disableDeploymentModeChooser" not in seen["profile"]
     assert seen["private"]
@@ -1335,7 +1344,8 @@ def test_claude_app_removes_a_config_library_it_created(claude_app):
 def test_claude_app_quits_claude_before_writing_and_before_restoring(claude_app, monkeypatch):
     meta = _user_meta(claude_app)
     claude_app["pids"].append(4242)
-    monkeypatch.setattr(typer.testing._NamedTextIOWrapper, "isatty", lambda self: True)
+    confirmations = []
+    monkeypatch.setattr(start, "_confirm_claude_app_quit", lambda: confirmations.append(True))
 
     def while_running():
         claude_app["pids"].append(4243)
@@ -1343,10 +1353,10 @@ def test_claude_app_quits_claude_before_writing_and_before_restoring(claude_app,
 
     claude_app["while_running"] = while_running
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"], input = "y\n")
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
 
     assert result.exit_code == 0, result.output
-    assert "Quit it to switch it to Unsloth?" in result.output
+    assert confirmations == [True]
     assert claude_app["quit"], "Claude was not quit before switching back"
     assert meta.read_text() == USER_META
 
@@ -1365,15 +1375,9 @@ def test_claude_app_never_writes_while_claude_runs_without_a_terminal(claude_app
     assert claude_app["quit"] == []
 
 
-def test_claude_app_recovers_only_when_app_is_passed(claude_app, monkeypatch, tmp_path):
+def test_claude_app_recovers_only_when_app_is_passed(claude_app, monkeypatch):
     meta = _user_meta(claude_app)
-    with monkeypatch.context() as crash:
-        crash.setattr(start, "_switch_claude_app_back", lambda *args: [])
-        assert CliRunner().invoke(start.start_app, ["claude", "--app"]).exit_code == 0
-    state_path = tmp_path / "agents" / "app" / "claude.json"
-    state = json.loads(state_path.read_text())
-    state["owner"] = {"pid": 2**22 + 4321, "started": 1.0}
-    state_path.write_text(json.dumps(state))
+    state_path = _interrupted_claude_app(monkeypatch)
     claude_app["pids"].append(4242)
     claude_app["quit"].clear()
 
@@ -1392,6 +1396,92 @@ def test_claude_app_recovers_only_when_app_is_passed(claude_app, monkeypatch, tm
     assert meta.read_text() == USER_META
     assert not (claude_app["library"] / f"{CLAUDE_PROFILE}.json").exists()
     assert not state_path.exists()
+
+
+def _interrupted_claude_app(monkeypatch, *, legacy = False):
+    with monkeypatch.context() as crash:
+        crash.setattr(start, "_switch_claude_app_back", lambda *args: None)
+        crash.setattr(start, "_codex_app_owner", lambda: {"pid": 2**22 + 4321, "started": 1.0})
+        result = _start_desktop()
+        assert result.exit_code == 0, result.output
+    path = start._app_state_path("claude")
+    assert _private(path) and APP_KEY not in path.read_text()
+    if legacy:
+        record = json.loads(path.read_text())
+        del record["agents_root"]
+        path.unlink()
+        path = start._legacy_claude_app_state_path()
+        path.write_text(json.dumps(record))
+    return path
+
+
+def test_claude_app_recovers_under_another_studio_home_without_revoking_its_key(
+    claude_app, monkeypatch, tmp_path
+):
+    meta = _user_meta(claude_app)
+    record = _interrupted_claude_app(monkeypatch)
+    monkeypatch.setattr(start, "_agents_config_root", lambda: tmp_path / "other" / "agents")
+    result = _start_desktop("--api-key", CLI_KEY)
+    assert result.exit_code == 0, result.output
+    assert "original Unsloth Studio home" in result.output
+    assert not any(method == "DELETE" for method, *_ in claude_app["calls"])
+    assert not record.exists() and meta.read_text() == USER_META
+    assert not (meta.parent / f"{CLAUDE_PROFILE}.json").exists()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_claude_app_recovers_only_the_locked_library(claude_app, monkeypatch, tmp_path, legacy):
+    meta = _user_meta(claude_app)
+    record = _interrupted_claude_app(monkeypatch, legacy = legacy)
+    profile = meta.parent / f"{CLAUDE_PROFILE}.json"
+    original = [p.read_bytes() for p in (meta, profile, record)]
+    lock = start._claude_app_root() / ".unsloth.lock"
+    with start._locked_file(lock), monkeypatch.context() as other:
+        other.setattr(start, "_claude_app_root", lambda: tmp_path / "elsewhere" / "Claude-3p")
+        result = _start_desktop("--api-key", CLI_KEY)
+        assert result.exit_code == 0, result.output
+        assert [p.read_bytes() for p in (meta, profile, record)] == original
+        assert APP_KEY in claude_app["keys"]
+    result = _start_desktop("--api-key", CLI_KEY)
+    assert result.exit_code == 0, result.output
+    assert "did not exit cleanly" in result.output and APP_KEY not in claude_app["keys"]
+    assert not record.exists() and not profile.exists() and meta.read_text() == USER_META
+
+
+def test_claude_app_rejects_recovery_paths_outside_the_library(claude_app, monkeypatch, tmp_path):
+    meta = _user_meta(claude_app)
+    record = _interrupted_claude_app(monkeypatch)
+    other = tmp_path / "unrelated.json"
+    other.write_text("unchanged")
+    state = json.loads(record.read_text())
+    state["files"][str(other)] = {"before": None}
+    record.write_text(json.dumps(state))
+    result = _start_desktop()
+    assert result.exit_code == 1 and "recovery file" in result.output
+    assert other.read_text() == "unchanged" and record.exists()
+    assert json.loads(meta.read_text())["appliedId"] == CLAUDE_PROFILE
+
+
+def test_claude_app_leaves_restarted_desktop_open(claude_app):
+    meta = _user_meta(claude_app)
+    claude_app["while_running"] = lambda: claude_app["pids"].append(9999)
+    result = _start_desktop()
+    assert result.exit_code == 1 and "still open" in result.output
+    assert claude_app["quit"] == [] and APP_KEY not in claude_app["keys"]
+    assert start._app_state_path("claude").exists()
+    assert json.loads(meta.read_text())["appliedId"] == CLAUDE_PROFILE
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "creating a symlink needs admin rights on Windows")
+def test_claude_app_refuses_a_symlinked_library(claude_app, tmp_path):
+    library = claude_app["library"]
+    library.parent.mkdir(parents = True)
+    other = tmp_path / "other" / "configLibrary"
+    other.mkdir(parents = True)
+    library.symlink_to(other, target_is_directory = True)
+    result = _start_desktop()
+    assert result.exit_code == 1 and "symlink" in result.output
+    assert not list(other.iterdir()) and not claude_app["minted"]
 
 
 def test_claude_app_puts_back_only_its_own_keys_when_claude_rewrote_the_meta(claude_app):
@@ -1465,3 +1555,215 @@ def test_claude_app_takes_no_claude_code_flags(studio):
     for args in (["--app", "--lean"], ["--app", "--as-subagent"], ["--app", "--resume"]):
         result = CliRunner().invoke(start.start_app, ["claude", *args])
         assert result.exit_code == 1, args
+
+
+def _start_desktop(*args):
+    return CliRunner().invoke(start.start_app, ["claude", "--app", *args])
+
+
+@pytest.mark.parametrize("flag", ["--no-launch", "--yolo", "--dangerously-skip-permissions"])
+def test_claude_app_refuses_cli_options_before_recovery(claude_app, monkeypatch, flag):
+    monkeypatch.setattr(start, "_recover_claude_app", lambda: pytest.fail("ran recovery"))
+    result = _start_desktop(flag)
+    assert result.exit_code == 1
+    assert "cannot be combined" in result.output
+    assert not claude_app["calls"] and not claude_app["opened"]
+
+
+@pytest.mark.parametrize("library_lock", [True, False])
+def test_claude_app_lock_covers_recovery_through_restoration(claude_app, monkeypatch, library_lock):
+    lock = (
+        start._claude_app_root() / ".unsloth.lock"
+        if library_lock
+        else start._legacy_claude_app_state_path().with_suffix(".lock")
+    )
+    lock.parent.mkdir(parents = True)
+    with start._locked_file(lock):
+        result = _start_desktop()
+    assert result.exit_code == 1 and "Another" in result.output
+    assert not claude_app["calls"]
+    restore = start._switch_claude_app_back
+
+    def check_lock(*args):
+        with start._locked_file(lock, blocking = False) as acquired:
+            assert not acquired
+        restore(*args)
+
+    monkeypatch.setattr(start, "_switch_claude_app_back", check_lock)
+    assert _start_desktop().exit_code == 0
+    with start._locked_file(lock, blocking = False) as acquired:
+        assert acquired
+
+
+def test_claude_app_refuses_an_ambiguous_model_before_quitting(claude_app, monkeypatch):
+    primary = {"id": "org/primary-GGUF", "context_length": 32768}
+    monkeypatch.setattr(start, "_loaded_models", lambda *args: [primary, MODEL])
+    claude_app["pids"].append(4242)
+    result = _start_desktop("--model", MODEL["id"])
+    assert result.exit_code == 1 and "exactly one loaded chat model" in result.output
+    assert not claude_app["quit"] and not claude_app["minted"]
+
+
+def test_claude_app_verifies_the_primary_slot(claude_app, monkeypatch):
+    def status(
+        base,
+        key,
+        model_id = None,
+    ):
+        return {"active_model": model_id or "org/different", "is_gguf": True}
+
+    monkeypatch.setattr(start, "_model_status", status)
+    result = _start_desktop()
+    assert result.exit_code == 1 and "primary model" in result.output
+    assert not claude_app["opened"]
+
+
+def test_claude_app_allows_pinned_quant_alongside_speech(claude_app, monkeypatch):
+    monkeypatch.setattr(
+        start, "_loaded_models", lambda *args: [MODEL, {"id": "voice", "task": "tts"}]
+    )
+    monkeypatch.setattr(
+        start,
+        "_model_status",
+        lambda *args: {"active_model": MODEL["id"], "gguf_variant": "Q4_K_M"},
+    )
+    start._check_claude_app_model(BASE, CLI_KEY, {"id": MODEL["id"] + ":Q4_K_M"})
+
+
+def test_claude_app_keeps_profile_edits_and_selected_profile(claude_app):
+    meta = _user_meta(claude_app)
+    added = {"id": "22222222-2222-4333-8444-555555555555", "name": "New"}
+
+    def edit():
+        data = json.loads(meta.read_text())
+        data["entries"][0]["name"] = "Renamed"
+        data["entries"].append(added)
+        data["appliedId"] = added["id"]
+        meta.write_text(json.dumps(data))
+
+    claude_app["while_running"] = edit
+    assert _start_desktop().exit_code == 0
+    after = json.loads(meta.read_text())
+    assert [item["name"] for item in after["entries"]] == ["Renamed", "New"]
+    assert after["appliedId"] == added["id"]
+
+
+def test_claude_app_does_not_restore_deleted_profile(claude_app):
+    meta = _user_meta(claude_app)
+
+    def remove():
+        data = json.loads(meta.read_text())
+        del data["entries"][0]
+        meta.write_text(json.dumps(data))
+
+    claude_app["while_running"] = remove
+    assert _start_desktop().exit_code == 0
+    assert json.loads(meta.read_text()) == {"entries": []}
+
+
+def test_claude_app_rejected_environment_key_gets_its_own_key(claude_app, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_API_KEY", "stale-for-another-server")
+    monkeypatch.setattr(start, "_require_studio", lambda *args, **kwargs: (BASE, object()))
+    profile = claude_app["library"] / f"{CLAUDE_PROFILE}.json"
+    seen = {}
+    claude_app["while_running"] = lambda: seen.update(json.loads(profile.read_text()))
+    result = _start_desktop("--model", MODEL["id"])
+    assert result.exit_code == 0, result.output
+    assert seen["inferenceGatewayApiKey"] == APP_KEY
+    assert claude_app["minted"] == 1 and APP_KEY not in claude_app["keys"]
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_claude_app_rolls_back_if_meta_write_fails(claude_app, monkeypatch, explicit):
+    meta = _user_meta(claude_app)
+    original = start._write_app_file
+
+    def write(path, text):
+        if path == meta:
+            raise PermissionError("read-only")
+        original(path, text)
+
+    monkeypatch.setattr(start, "_write_app_file", write)
+    result = _start_desktop(*(["--api-key", APP_KEY] if explicit else []))
+    assert result.exit_code != 0
+    assert meta.read_text() == USER_META
+    assert not (meta.parent / f"{CLAUDE_PROFILE}.json").exists()
+    assert not start._app_state_path("claude").exists()
+    assert (APP_KEY in claude_app["keys"]) is explicit
+
+
+@pytest.mark.parametrize("failure", ["corrupt", "open"])
+def test_claude_app_cleanup_failure_preserves_recovery_and_revokes_key(
+    claude_app, monkeypatch, failure
+):
+    meta = _user_meta(claude_app)
+    shutdown = []
+    monkeypatch.setattr(start, "_shutdown_auto_served", lambda: shutdown.append(True))
+    if failure == "corrupt":
+        claude_app["while_running"] = lambda: meta.write_text("{invalid")
+    else:
+        monkeypatch.setattr(start, "_quit_claude_app", lambda ask, launched = None: ask)
+    result = _start_desktop()
+    assert result.exit_code == 1
+    assert APP_KEY not in start._app_state_path("claude").read_text()
+    assert APP_KEY not in claude_app["keys"] and shutdown
+    if failure == "open":
+        assert json.loads(meta.read_text())["appliedId"] == CLAUDE_PROFILE
+        assert "still open" in result.output
+    else:
+        assert meta.read_text() == "{invalid"
+
+
+def test_claude_app_launcher_reports_only_persistent_processes(studio, monkeypatch):
+    from types import SimpleNamespace
+
+    pids = iter([[100], [200, 201], [200, 202]])
+    monkeypatch.setattr(start, "_claude_app_pids", lambda: next(pids))
+    monkeypatch.setattr(start.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: SimpleNamespace(poll = lambda: 0))
+    assert start._open_claude_app() == {200}
+
+
+@pytest.mark.parametrize("exit_code", [1, 0])
+def test_claude_app_launcher_failure_restores_config(studio, monkeypatch, exit_code):
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(MODEL, "context_length", 65536)
+    monkeypatch.setattr(start, "_claude_app_root", lambda: studio["home"] / "Claude-3p")
+    monkeypatch.setattr(start, "_claude_app_pids", lambda: [])
+    monkeypatch.setattr(
+        start.subprocess, "Popen", lambda *a, **k: SimpleNamespace(poll = lambda: exit_code)
+    )
+    clock = [0]
+    monkeypatch.setattr(start.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        start.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
+    result = _start_desktop()
+    assert result.exit_code == 1 and "didn't start" in result.output
+    assert not start._app_state_path("claude").exists()
+    assert not (start._claude_app_root() / "configLibrary").exists()
+    assert APP_KEY not in studio["keys"]
+
+
+def test_claude_app_never_forces_a_stubborn_process_to_quit(claude_app, monkeypatch):
+    commands = []
+    claude_app["pids"].append(42)
+    monkeypatch.setattr(start.subprocess, "run", lambda command, **kwargs: commands.append(command))
+    clock = iter([0, 50])
+    monkeypatch.setattr(start.time, "monotonic", lambda: next(clock, 50))
+    assert not start._quit_claude_app(ask = False)
+    assert len(commands) == 1
+    assert not {"-9", "-KILL", "/F", "pkill"}.intersection(commands[0])
+
+
+def test_claude_app_declining_quit_leaves_desktop_alone(claude_app, monkeypatch):
+    import typer
+
+    claude_app["pids"].append(42)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(typer, "confirm", lambda *args, **kwargs: False)
+    with pytest.raises(typer.Exit):
+        start._quit_claude_app(ask = True)
+    assert not claude_app["quit"]
