@@ -312,7 +312,7 @@ def main():
     s = Session("run1-app", "--app")
     meta,prof=capture_profile(s,lib)
     ok = s.wait_for(r"Opened Claude Desktop", 300)
-    inspect_profile(lib,meta,prof)
+    if WIN: inspect_profile(lib,meta,prof)
     log("Written: selected",meta.get("appliedId")==PROFILE,"names",[e["name"] for e in meta["entries"]],"url matches",prof.get("inferenceGatewayBaseUrl")==BASE,"discovery",prof.get("modelDiscoveryEnabled"),"alias length",len(prof.get("inferenceModels",[{}])[0].get("name","")))
     key = prof.get("inferenceGatewayApiKey", "")
     written = (ok and meta.get("appliedId") == PROFILE and [e.get("name") for e in meta.get("entries", [])] == ["Acme", "Unsloth"]
@@ -373,7 +373,39 @@ def main():
 
     # 3. stop (Ctrl+C on macOS pty, Ctrl+Break on Windows)
     s.interrupt()
-    s.wait(240)
+    if MAC and not s.wait(5):
+        # The runner has a single synthetic session. The user must confirm to quit
+        # while Desktop is asking a follow-up question. Do not automate this in Unsloth.
+        shot("confirm-quit")
+        script = """
+tell application "System Events"
+  tell process "Claude"
+    repeat with win in windows
+      try
+        if exists button "Quit anyway" of win then
+          click button "Quit anyway" of win
+          return "Confirmed active chat dialog"
+        end if
+        repeat with elem in (entire contents of win)
+          try
+            if (role of elem as text) is "AXButton" and (name of elem as text) is "Quit anyway" then
+              perform action "AXPress" of elem
+              return "Confirmed embedded active chat dialog"
+            end if
+          end try
+        end repeat
+      end try
+    end repeat
+  end tell
+end tell
+"""
+        answer=subprocess.run(["osascript","-e",script],timeout=10,capture_output=True,text=True)
+        log("Quit confirmation",answer.returncode,answer.stdout,answer.stderr)
+        if not s.wait(5) and claude_pids():
+            # Same 1024x768 hosted macOS desktop as the prior confirmation screenshot.
+            shot("confirm-quit-retry")
+            subprocess.run(["cliclick","c:512,422"])
+    s.wait(100)
     time.sleep(3)
     result("stop: switched back message", "Switched Claude Desktop back" in s.text(), s.text()[-600:])
     result("stop: Claude quit", not claude_pids())
@@ -383,9 +415,11 @@ def main():
     shot("after-stop")
 
     # 4. kill -9 then plain start leaves Claude alone, then --app recovers
+    if claude_pids():
+        raise RuntimeError("The first app never exited, so refuse to report any recovery checks")
     s2 = Session("run2-app-killed", "--app")
     _,prof2=capture_profile(s2,lib)
-    s2.wait_for(r"Opened Claude Desktop", 300)
+    assert s2.wait_for(r"Opened Claude Desktop", 60), s2.text()[-450:]
     time.sleep(18)
     key2 = prof2["inferenceGatewayApiKey"]
     s2.kill9()
@@ -401,7 +435,7 @@ def main():
     (OUT / "run4-app-while-open.log").write_text(busy.stdout + busy.stderr)
     result("--app without a terminal refuses while Claude is open", busy.returncode == 1 and "Quit it and re-run" in busy.stdout + busy.stderr
            and snapshot() == stale and claude_pids() == pids, busy.stdout + busy.stderr)
-    quit_claude()
+    assert quit_claude(), "Desktop still running before recovery"
     s3 = Session("run5-app-recover", "--app")
     _,prof3=capture_profile(s3,lib,key2)
     rec = s3.wait_for(r"Opened Claude Desktop", 300)
