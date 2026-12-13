@@ -111,6 +111,95 @@ def open_claude():
                         'Start-Process "shell:AppsFolder\\$((Get-AppxPackage -Name Claude).PackageFamilyName)!Claude"'])
 
 
+def tray_quit(session):
+    if not session.wait_for("system tray", 18) or session.wait(2):
+        return
+    log("Following the CLI tray instruction on the isolated Windows runner")
+    ps=r"""
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class MouseActions {
+ [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+ [DllImport("user32.dll")] public static extern void mouse_event(int f,int x,int y,int d,int e);
+}
+"@
+function Click-Point($x,$y,$right=$false){
+  [void][MouseActions]::SetCursorPos($x,$y)
+  Start-Sleep -Milliseconds 250
+  if ($right) { $down=8;$up=16 } else { $down=2;$up=4 }
+  [MouseActions]::mouse_event($down,0,0,0,0)
+  [MouseActions]::mouse_event($up,0,0,0,0)
+  Start-Sleep -Seconds 1
+}
+function Find-TrayControl($pattern) {
+  $root=[System.Windows.Automation.AutomationElement]::RootElement
+  $all=[System.Windows.Automation.Condition]::TrueCondition
+  $children=$root.FindAll([System.Windows.Automation.TreeScope]::Children,$all)
+  foreach ($win in $children) {
+    $cls=$win.Current.ClassName
+    if ($cls -notmatch 'Tray|Overflow|Xaml|Popup|#32768|Chrome_Widget|Notification|Explorer') { continue }
+    foreach ($item in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,$all)) {
+      $name=$item.Current.Name
+      $rect=$item.Current.BoundingRectangle
+      if ($name -match $pattern -and !$item.Current.IsOffscreen -and $rect.Width -gt 0 -and $rect.Width -lt 600 -and $rect.Height -lt 140) {
+        Write-Host "Matched $cls : $name at $rect"
+        return $rect
+      }
+    }
+  }
+}
+function Click-Control($rect,$right=$false) {
+  Click-Point ([int]($rect.X+$rect.Width/2)) ([int]($rect.Y+$rect.Height/2)) $right
+}
+$icon=Find-TrayControl '^Claude( Desktop)?($| )'
+if (!$icon) {
+  $hidden=Find-TrayControl 'Show hidden icons|Show hidden|overflow'
+  if ($hidden) { Click-Control $hidden } else { Click-Point 811 744 }
+  $icon=Find-TrayControl '^Claude( Desktop)?($| )'
+}
+if (!$icon) {Write-Host 'No Claude tray item found'; exit 2}
+Click-Control $icon $true
+$quit=Find-TrayControl '^(Quit|Exit)( Claude)?($| )'
+if ($quit) { Click-Control $quit } else {
+  Write-Host "Use last menu item of the test app tray menu"
+  [System.Windows.Forms.SendKeys]::SendWait("{END}")
+  Start-Sleep -Milliseconds 300
+  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+}
+"""
+    result_ps=subprocess.run(["powershell","-NoProfile","-Command",ps],text=True,capture_output=True,timeout=28)
+    log("Tray UI",result_ps.returncode,result_ps.stdout[:500],result_ps.stderr[:250])
+    if not session.wait(6) and claude_pids():
+        shot("tray-pending")
+        if result_ps.returncode!=0:
+            # Fallback on the hosted taskbar: the test VM has one newly installed
+            # application in overflow. Use the captured screen to locate its orange icon.
+            import ctypes
+            from ctypes import wintypes
+            user=ctypes.windll.user32
+            dc=user.GetDC(0)
+            matches=[]
+            for y in range(500,720,2):
+                for x in range(620,1022,2):
+                    color=ctypes.windll.gdi32.GetPixel(dc,x,y)
+                    r,g,b=color&255,(color>>8)&255,(color>>16)&255
+                    if 185<=r<=240 and 75<=g<=150 and 40<=b<=110 and r>g+60 and g>b+12:
+                        matches.append((x,y))
+            user.ReleaseDC(0,dc)
+            log("Orange pixels",len(matches))
+            if 4<=len(matches)<=180:
+                x,y=matches[len(matches)//2]
+                user.SetCursorPos(x,y)
+                time.sleep(0.5)
+                for z in (8,16): user.mouse_event(z,0,0,0,0)
+                time.sleep(1)
+                shot("tray-menu")
+                subprocess.run(["powershell","-NoProfile","-Command","(New-Object -ComObject WScript.Shell).SendKeys('{END}{ENTER}')"])
+        if not session.wait(6):
+            shot("tray-still-open")
+            log("Manual quit still pending")
+
 class Session:
     def __init__(self, name, *args):
         self.log = OUT / f"{name}.log"
@@ -167,6 +256,7 @@ class Session:
     def interrupt(self):
         if WIN:
             self.proc.send_signal(signal.CTRL_BREAK_EVENT)
+            tray_quit(self)
         else:
             os.write(self.fd, b"\x03")
 
@@ -314,7 +404,7 @@ def main():
     assert idle_session.wait_for("Opened Claude Desktop", 60), idle_session.text()[-450:]
     time.sleep(20)
     idle_session.interrupt()
-    assert idle_session.wait(85)
+    assert idle_session.wait(140)
     result("Idle shutdown closed the app", not claude_pids() and "Switched Claude Desktop back" in idle_session.text(), idle_session.text()[-500:])
     result("Idle shutdown restored original settings",snapshot()==before)
     result("Idle shutdown revoked key",key_status(idle_profile["inferenceGatewayApiKey"])==401)
@@ -362,7 +452,7 @@ def main():
     type_text("Reply with just the word Paris. Do not call tools or ask follow up questions.")
     time.sleep(10)
     shot("message-sent")
-    end = time.time() + 1560
+    end = time.time() + 1350
     idle = 0
     while time.time() < end and idle < 5:
         time.sleep(8)
@@ -428,7 +518,7 @@ end tell
             # Same 1024x768 hosted macOS desktop as the prior confirmation screenshot.
             shot("confirm-quit-retry")
             subprocess.run(["cliclick","c:512,422"])
-    s.wait(100)
+    s.wait(140)
     time.sleep(3)
     result("stop: switched back message", "Switched Claude Desktop back" in s.text(), s.text()[-600:])
     result("stop: Claude quit", not claude_pids())

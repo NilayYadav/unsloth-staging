@@ -559,7 +559,8 @@ _CLAUDE_APP_OPTION = typer.Option(
     rich_help_panel = _PANEL_SESSION,
     help = (
         "Open Claude Desktop on Unsloth (experimental). Requires one loaded chat model with "
-        "at least 65,536 tokens of context. Quits Desktop and restores its settings on exit. "
+        "at least 65,536 tokens of context. On exit, quit Desktop if prompted so Unsloth "
+        "can restore your settings. On Windows, use Quit in the system tray. "
         "Incompatible with --no-launch and --yolo."
     ),
 )
@@ -8302,6 +8303,7 @@ def _quit_claude_app(ask: bool, launched: Optional[set] = None) -> bool:
     if ask:
         _confirm_claude_app_quit()
     if sys.platform == "darwin":
+        typer.echo("If Claude Desktop is still working, confirm Quit in the app when you're ready.")
         command = ["osascript", "-e", 'quit app id "com.anthropic.claudefordesktop"']
     elif os.name == "nt":
         command = ["taskkill", *(arg for pid in pids for arg in ("/PID", str(pid)))]
@@ -8312,10 +8314,20 @@ def _quit_claude_app(ask: bool, launched: Optional[set] = None) -> bool:
         command = ["kill", "-TERM", str(pid)]
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(command, capture_output = True, timeout = 30)
-    deadline = time.monotonic() + 45
+    # A normal Windows close can leave Claude running in the notification
+    # area. Give the user a chance to quit it before abandoning restoration.
+    tray = os.name == "nt"
+    deadline = time.monotonic() + (120 if tray else 45)
     while time.monotonic() < deadline:
         if not _claude_app_pids():
             return True
+        if tray:
+            typer.echo(
+                "Waiting for Claude Desktop to quit. If the window closed, right-click "
+                "Claude in the Windows system tray and choose Quit. Keeping the current "
+                "settings until Desktop exits."
+            )
+            tray = False
         time.sleep(0.5)
     return False
 

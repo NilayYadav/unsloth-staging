@@ -1750,8 +1750,8 @@ def test_claude_app_never_forces_a_stubborn_process_to_quit(claude_app, monkeypa
     commands = []
     claude_app["pids"].append(42)
     monkeypatch.setattr(start.subprocess, "run", lambda command, **kwargs: commands.append(command))
-    clock = iter([0, 50])
-    monkeypatch.setattr(start.time, "monotonic", lambda: next(clock, 50))
+    clock = iter([0, 150])
+    monkeypatch.setattr(start.time, "monotonic", lambda: next(clock, 150))
     assert not start._quit_claude_app(ask = False)
     assert len(commands) == 1
     assert not {"-9", "-KILL", "/F", "pkill"}.intersection(commands[0])
@@ -1767,3 +1767,30 @@ def test_claude_app_declining_quit_leaves_desktop_alone(claude_app, monkeypatch)
     with pytest.raises(typer.Exit):
         start._quit_claude_app(ask = True)
     assert not claude_app["quit"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason = "Windows notification area")
+def test_claude_app_waits_for_system_tray_quit(claude_app, monkeypatch):
+    meta = _user_meta(claude_app)
+    calls = []
+
+    def window_closed(command, **kwargs):
+        calls.append(command)
+        return start.subprocess.CompletedProcess(command, 0, "", "")
+
+    def sleep(seconds):
+        if not calls:
+            claude_app["pids"].append(4243)
+            raise KeyboardInterrupt
+        assert json.loads(meta.read_text())["appliedId"] == CLAUDE_PROFILE
+        assert start._app_state_path("claude").exists()
+        claude_app["pids"].clear()
+
+    monkeypatch.setattr(start.time, "sleep", sleep)
+    monkeypatch.setattr(start.subprocess, "run", window_closed)
+    result = _start_desktop()
+    assert result.exit_code == 0, result.output
+    assert "system tray" in result.output
+    assert calls == [["taskkill", "/PID", "4243"]]
+    assert meta.read_text() == USER_META and APP_KEY not in claude_app["keys"]
+    assert not start._app_state_path("claude").exists()
