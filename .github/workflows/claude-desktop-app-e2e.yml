@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest]
+        os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 170
     defaults:
@@ -79,7 +79,7 @@ jobs:
           nohup "$UNSLOTH_BIN" studio -H 127.0.0.1 -p 8888 > "$E2E_OUT/studio.log" 2>&1 &
           for i in $(seq 1 120); do curl -sf http://127.0.0.1:8888/api/health >/dev/null && break; sleep 3; done
           curl -sf http://127.0.0.1:8888/api/health | head -c 300; echo
-          COLUMNS=200 "$UNSLOTH_BIN" start claude --model unsloth/Llama-3.2-1B-Instruct-GGUF --gguf-variant Q4_K_M --max-seq-length 65536 --no-launch > "$E2E_OUT/load.log" 2>&1 || { grep -viE 'sk-unsloth|AUTH_TOKEN|API_KEY|export |unset ' "$E2E_OUT/load.log" ; exit 1; }
+          COLUMNS=200 "$UNSLOTH_BIN" start claude --model unsloth/granite-4.0-h-micro-GGUF --gguf-variant Q4_K_M --max-seq-length 65536 --no-launch > "$E2E_OUT/load.log" 2>&1 || { grep -viE 'sk-unsloth|AUTH_TOKEN|API_KEY|export |unset ' "$E2E_OUT/load.log" ; exit 1; }
           grep -viE 'sk-unsloth|AUTH_TOKEN|API_KEY|export |unset ' "$E2E_OUT/load.log" | cut -c1-200 | head
 
       - name: Main arm (merge base) - --app reaches Claude Code, not Claude Desktop

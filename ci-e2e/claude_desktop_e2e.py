@@ -308,6 +308,19 @@ def main():
     (OUT / "before.json").write_text(json.dumps(before, indent=2))
     quit_claude()
 
+    # Check idle shutdown separately from the interactive chat.
+    idle_session = Session("idle", "--app")
+    _,idle_profile = capture_profile(idle_session,lib)
+    assert idle_session.wait_for("Opened Claude Desktop", 60), idle_session.text()[-450:]
+    time.sleep(20)
+    idle_session.interrupt()
+    assert idle_session.wait(85)
+    result("Idle shutdown closed the app", not claude_pids() and "Switched Claude Desktop back" in idle_session.text(), idle_session.text()[-500:])
+    result("Idle shutdown restored original settings",snapshot()==before)
+    result("Idle shutdown revoked key",key_status(idle_profile["inferenceGatewayApiKey"])==401)
+    if claude_pids():
+        shot("idle-failed")
+        raise RuntimeError("Idle shutdown refused")
     # 1. switch
     s = Session("run1-app", "--app")
     meta,prof=capture_profile(s,lib)
@@ -346,14 +359,14 @@ def main():
     shot("after-continue")
     click(0.6, 0.525)
     time.sleep(2)
-    type_text("In one sentence, what is the capital of France?")
+    type_text("Reply with just the word Paris. Do not call tools or ask follow up questions.")
     time.sleep(10)
     shot("message-sent")
-    end = time.time() + 1200
+    end = time.time() + 1560
     idle = 0
-    while time.time() < end and idle < 2:
+    while time.time() < end and idle < 5:
         time.sleep(8)
-        idle = idle + 1 if messages_count() >= n0 + 2 and active_requests(key) == 0 else 0
+        idle = idle + 1 if messages_count() >= n0 + 1 and active_requests(key) == 0 else 0
         if s.done():
             raise RuntimeError("CLI stopped during inference: " + s.text()[-650:])
         if int(time.time()) % 120 < 8:
@@ -372,7 +385,17 @@ def main():
     result("Claude Desktop used the claude-unsloth alias", alias)
 
     # 3. stop (Ctrl+C on macOS pty, Ctrl+Break on Windows)
+    if WIN and active_requests(key)>0:
+        log("A generation is still active, click the Stop control in the runner test chat")
+        click(0.943, 0.905)
+        time.sleep(10)
+        shot("after-stop-generation")
+    log("Active requests before quitting",active_requests(key))
     s.interrupt()
+    if WIN and not s.wait(8):
+        shot("windows-quit-pending")
+        log("Windows pending",subprocess.run(["powershell","-NoProfile","-Command","Get-Process Claude -ErrorAction SilentlyContinue | Select-Object Id,MainWindowHandle,MainWindowTitle,Responding | Format-Table"],capture_output=True,text=True).stdout)
+
     if MAC and not s.wait(5):
         # The runner has a single synthetic session. The user must confirm to quit
         # while Desktop is asking a follow-up question. Do not automate this in Unsloth.
