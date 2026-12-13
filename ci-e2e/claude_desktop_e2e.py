@@ -36,6 +36,7 @@ def log(*a):
 
 
 def result(flow, ok, detail=""):
+    assert flow not in RESULTS or RESULTS[flow]["pass"], flow
     RESULTS[flow] = {"pass": bool(ok), "detail": str(detail)[:2000]}
     log(("PASS" if ok else "FAIL"), flow, detail if not ok else "")
     (OUT / "results.json").write_text(json.dumps(RESULTS, indent=2))
@@ -269,6 +270,32 @@ def messages_count():
     return len(re.findall(r'"path": "/v1/messages", "status_code": 200', STUDIO_LOG.read_text(errors="replace")))
 
 
+def capture_profile(session, lib, previous=None):
+    # Capture what Unsloth wrote at the point where it selected the profile.
+    # Desktop may rewrite either file after it starts.
+    deadline=time.time()+180
+    while time.time()<deadline:
+        try:
+            meta=json.loads((lib/"_meta.json").read_text())
+            profile=json.loads((lib/f"{PROFILE}.json").read_text())
+            if meta.get("appliedId")==PROFILE and profile.get("inferenceGatewayApiKey","").startswith("sk-unsloth-") and profile["inferenceGatewayApiKey"]!=previous:
+                return meta,profile
+        except (OSError,ValueError):
+            pass
+        if session.done(): break
+        time.sleep(0.04)
+    log("No atomic profile observed", session.text()[-700:])
+    raise RuntimeError("No matching gateway config")
+
+def inspect_profile(lib,meta,prof):
+    now=json.loads((lib/f"{PROFILE}.json").read_text())
+    current=json.loads((lib/"_meta.json").read_text())
+    log("During launch: changed profile fields", [k for k in set(now)|set(prof) if now.get(k)!=prof.get(k)])
+    log("During launch: changed metadata fields", [k for k in set(current)|set(meta) if current.get(k)!=meta.get(k)])
+    log("Profile still selected",current.get("appliedId")==PROFILE, "previous entry present",any(e["id"]==ACME for e in current["entries"]))
+    result("After launch Unsloth remains selected", current.get("appliedId")==PROFILE)
+    result("After launch gateway and alias match", now.get("inferenceGatewayBaseUrl")==BASE and now.get("inferenceModels",[{}])[0].get("name")==prof["inferenceModels"][0]["name"])
+
 def main():
     log("roots", roots())
     # User's own saved gateway profile, so the restore is checked byte for byte.
@@ -283,9 +310,10 @@ def main():
 
     # 1. switch
     s = Session("run1-app", "--app")
+    meta,prof=capture_profile(s,lib)
     ok = s.wait_for(r"Opened Claude Desktop", 300)
-    meta = json.loads((lib / "_meta.json").read_text()) if ok else {}
-    prof = json.loads((lib / f"{PROFILE}.json").read_text()) if ok else {}
+    inspect_profile(lib,meta,prof)
+    log("Written: selected",meta.get("appliedId")==PROFILE,"names",[e["name"] for e in meta["entries"]],"url matches",prof.get("inferenceGatewayBaseUrl")==BASE,"discovery",prof.get("modelDiscoveryEnabled"),"alias length",len(prof.get("inferenceModels",[{}])[0].get("name","")))
     key = prof.get("inferenceGatewayApiKey", "")
     written = (ok and meta.get("appliedId") == PROFILE and [e.get("name") for e in meta.get("entries", [])] == ["Acme", "Unsloth"]
                and prof.get("inferenceGatewayBaseUrl") == BASE and re.fullmatch(r"claude-unsloth-[a-f0-9]{32}", prof.get("inferenceModels", [{}])[0].get("name",""))
@@ -305,7 +333,8 @@ def main():
             launched = True
             break
         time.sleep(1)
-    time.sleep(21)
+    time.sleep(25)
+    inspect_profile(lib,meta,prof)
     shot("claude-launched-by-unsloth")
     result("Claude Desktop launched", launched)
     result("key works while on", key_status(key) == 200, key_status(key))
@@ -355,9 +384,9 @@ def main():
 
     # 4. kill -9 then plain start leaves Claude alone, then --app recovers
     s2 = Session("run2-app-killed", "--app")
+    _,prof2=capture_profile(s2,lib)
     s2.wait_for(r"Opened Claude Desktop", 300)
     time.sleep(18)
-    prof2 = json.loads((lib / f"{PROFILE}.json").read_text())
     key2 = prof2["inferenceGatewayApiKey"]
     s2.kill9()
     time.sleep(3)
@@ -374,12 +403,12 @@ def main():
            and snapshot() == stale and claude_pids() == pids, busy.stdout + busy.stderr)
     quit_claude()
     s3 = Session("run5-app-recover", "--app")
+    _,prof3=capture_profile(s3,lib,key2)
     rec = s3.wait_for(r"Opened Claude Desktop", 300)
     result("--app recovers the killed session", rec and "did not exit cleanly" in s3.text(), s3.text()[-1200:])
     result("recovery revoked the killed session's key", key_status(key2) == 401, key_status(key2))
     time.sleep(21)
     shot("relaunched-after-recovery")
-    prof3 = json.loads((lib / f"{PROFILE}.json").read_text())
     result("Model name rotated", prof3["inferenceModels"][0]["name"] != prof["inferenceModels"][0]["name"])
     s3.interrupt()
     s3.wait(240)

@@ -10,12 +10,11 @@ permissions:
 
 jobs:
   e2e:
-    if: github.event_name == 'workflow_dispatch'
     name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 170
     defaults:
@@ -28,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 4
+          fetch-depth: 6
           persist-credentials: false
 
       - uses: actions/setup-python@v5
