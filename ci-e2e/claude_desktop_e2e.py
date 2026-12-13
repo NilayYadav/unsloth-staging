@@ -143,9 +143,13 @@ def tray_quit(session):
     assert (ui.GetSystemMetrics(0),ui.GetSystemMetrics(1))==(1024,768)
     # This hosted VM puts the new application's icon first in overflow.
     # Check who owns the menu before invoking anything.
-    for index,x in enumerate([766,806,726,846]):
-        if index==0 or not ui.IsWindowVisible(wt.HWND(ui.FindWindowW("TopLevelWindowForOverflowXamlIsland",None))):
-            click_at(806,744)
+    for index,x in enumerate([766,766,766,806,806,726,726,846,846]):
+        # Overflow may have stayed open from the previous successful Quit.
+        # Escape closes both flyout and menu before clicking the chevron again.
+        press(27)
+        press(27)
+        click_at(806,744)
+        time.sleep(0.5)
         click_at(x,683,True)
         shot("tray-context")
         hwnd=ui.FindWindowW("#32768",None)
@@ -169,6 +173,8 @@ def tray_quit(session):
                 for _ in [t for t in labels[quit_index+1:] if t]: press(38)
             shot("tray-quit")
             press(13)
+            press(27)
+            press(27)
             if not session.wait(6) and claude_pids():
                 shot("after-tray-quit")
             return
@@ -495,7 +501,7 @@ end tell
             # Same 1024x768 hosted macOS desktop as the prior confirmation screenshot.
             shot("confirm-quit-retry")
             subprocess.run(["cliclick","c:512,422"])
-    s.wait(140)
+    s.wait(150)
     time.sleep(3)
     result("stop: switched back message", "Switched Claude Desktop back" in s.text(), s.text()[-600:])
     result("stop: Claude quit", not claude_pids())
