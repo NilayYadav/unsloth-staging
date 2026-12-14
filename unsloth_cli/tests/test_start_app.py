@@ -1311,8 +1311,9 @@ def test_claude_app_switches_the_desktop_app_while_running_and_back_on_exit(clau
     assert seen["meta"]["appliedId"] == CLAUDE_PROFILE
     assert [e["name"] for e in seen["meta"]["entries"]] == ["Acme", "Unsloth"]
     assert seen["profile"]["inferenceProvider"] == "gateway"
-    assert seen["profile"]["inferenceGatewayBaseUrl"] == BASE
-    assert seen["profile"]["inferenceGatewayApiKey"] == APP_KEY
+    assert seen["profile"]["inferenceGatewayBaseUrl"].startswith("http://127.0.0.1:")
+    assert seen["profile"]["inferenceGatewayApiKey"].startswith("unsloth-claude-")
+    assert APP_KEY not in json.dumps(seen["profile"])
     [model] = seen["profile"]["inferenceModels"]
     assert model["name"].startswith("claude-unsloth-")
     assert model["labelOverride"] == MODEL["id"]
@@ -1669,7 +1670,8 @@ def test_claude_app_rejected_environment_key_gets_its_own_key(claude_app, monkey
     claude_app["while_running"] = lambda: seen.update(json.loads(profile.read_text()))
     result = _start_desktop("--model", MODEL["id"])
     assert result.exit_code == 0, result.output
-    assert seen["inferenceGatewayApiKey"] == APP_KEY
+    assert seen["inferenceGatewayApiKey"].startswith("unsloth-claude-")
+    assert "stale-for-another-server" not in json.dumps(seen)
     assert claude_app["minted"] == 1 and APP_KEY not in claude_app["keys"]
 
 
@@ -1794,3 +1796,42 @@ def test_claude_app_waits_for_system_tray_quit(claude_app, monkeypatch):
     assert calls == [["taskkill", "/PID", "4243"]]
     assert meta.read_text() == USER_META and APP_KEY not in claude_app["keys"]
     assert not start._app_state_path("claude").exists()
+
+
+@pytest.mark.parametrize(
+    "record", ['{"owner":{"kind":"studio"},"files":{"profile":{}}}', "{invalid"]
+)
+def test_claude_app_leaves_studio_state_untouched(claude_app, record):
+    path = start._agents_config_root() / "app" / "claude-desktop.json"
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_text(record)
+    claude_app["pids"].append(4242)
+    result = _start_desktop()
+    assert result.exit_code == 1
+    assert path.read_text() == record and not claude_app["calls"] and not claude_app["quit"]
+
+
+def test_claude_app_publishes_owner_and_preserves_a_replacement(claude_app):
+    path = start._agents_config_root() / "app" / "claude-desktop.json"
+    path.parent.mkdir(parents = True, exist_ok = True)
+    files = {str(start._app_state_path("claude")): {}}
+    path.write_text(
+        json.dumps(
+            {
+                "cli_journal": 1,
+                "owner": {"kind": "cli", "pid": 2**22 + 4321, "started": 1.0},
+                "files": files,
+            }
+        )
+    )
+
+    def observe():
+        state = json.loads(path.read_text())
+        assert state["files"] == files and state["owner"]["kind"] == "cli"
+        assert start._codex_app_owner_alive(state["owner"])
+        assert APP_KEY not in path.read_text()
+        path.write_text('{"replacement":true}')
+
+    claude_app["while_running"] = observe
+    assert _start_desktop().exit_code == 0
+    assert json.loads(path.read_text()) == {"replacement": True}

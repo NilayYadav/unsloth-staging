@@ -13,6 +13,8 @@ STUDIO_LOG = Path(os.environ["STUDIO_LOG"])
 PROFILE = "00000000-0000-4000-8000-756e736c6f74"
 ACME = "11111111-2222-4333-8444-555555555555"
 RESULTS = {}
+GATEWAYS = {}
+KEY_IDS = {}
 STEP = [0]
 
 
@@ -32,7 +34,7 @@ subprocess.run = run
 
 
 def log(*a):
-    print("[e2e]", re.sub(r"sk-unsloth-[a-zA-Z0-9_-]+", "[redacted]", " ".join(map(str,a))), flush=True)
+    print("[e2e]", re.sub(r"(?:sk-unsloth-|unsloth-claude-)[a-zA-Z0-9_-]+", "[redacted]", " ".join(map(str,a))), flush=True)
 
 
 def result(flow, ok, detail=""):
@@ -259,7 +261,7 @@ class Session:
 
 
 def key_status(key):
-    req = urllib.request.Request(f"{BASE}/v1/models", headers={"Authorization": f"Bearer {key}"})
+    req = urllib.request.Request(GATEWAYS[key]+"/v1/models", headers={"Authorization": f"Bearer {key}"})
     try:
         return urllib.request.urlopen(req, timeout=20).status
     except urllib.error.HTTPError as e:
@@ -330,7 +332,22 @@ def type_text(text):
     (mac_type if MAC else win_type)(text)
 
 
+def closed_and_revoked(key):
+    try:
+        urllib.request.urlopen(GATEWAYS[key]+"/v1/models", timeout=5)
+        return False
+    except urllib.error.URLError as exc:
+        if not isinstance(exc.reason,ConnectionRefusedError):
+            return False
+    import studio.backend.core
+    from studio.backend.auth import storage
+    row=storage.get_connection().execute("SELECT is_active FROM api_keys WHERE id=?",(KEY_IDS[key],)).fetchone()
+    return row is not None and row[0] == 0
+
+
 def active_requests(key):
+    from unsloth_cli._inference import _studio_token
+    key=_studio_token()
     req = urllib.request.Request(f"{BASE}/api/inference/monitor", headers={"Authorization": f"Bearer {key}"})
     try:
         return json.load(urllib.request.urlopen(req, timeout=20)).get("active_requests", 0)
@@ -351,7 +368,13 @@ def capture_profile(session, lib, previous=None):
         try:
             meta=json.loads((lib/"_meta.json").read_text())
             profile=json.loads((lib/f"{PROFILE}.json").read_text())
-            if meta.get("appliedId")==PROFILE and profile.get("inferenceGatewayApiKey","").startswith("sk-unsloth-") and profile["inferenceGatewayApiKey"]!=previous:
+            if meta.get("appliedId")==PROFILE and profile.get("inferenceGatewayApiKey","").startswith("unsloth-claude-") and profile["inferenceGatewayApiKey"]!=previous:
+                key=profile["inferenceGatewayApiKey"]
+                address=profile["inferenceGatewayBaseUrl"]
+                assert address!=BASE and re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+",address)
+                GATEWAYS[key]=address
+                KEY_IDS[key]=json.loads((lib.parent/".unsloth.json").read_text())["key_id"]
+                assert KEY_IDS[key]
                 return meta,profile
         except (OSError,ValueError):
             pass
@@ -367,7 +390,7 @@ def inspect_profile(lib,meta,prof):
     log("During launch: changed metadata fields", [k for k in set(current)|set(meta) if current.get(k)!=meta.get(k)])
     log("Profile still selected",current.get("appliedId")==PROFILE, "previous entry present",any(e["id"]==ACME for e in current["entries"]))
     result("After launch Unsloth remains selected", current.get("appliedId")==PROFILE)
-    result("After launch gateway and alias match", now.get("inferenceGatewayBaseUrl")==BASE and now.get("inferenceModels",[{}])[0].get("name")==prof["inferenceModels"][0]["name"])
+    result("After launch gateway and alias match", now.get("inferenceGatewayBaseUrl")==GATEWAYS[prof["inferenceGatewayApiKey"]] and now.get("inferenceModels",[{}])[0].get("name")==prof["inferenceModels"][0]["name"])
 
 def main():
     log("roots", roots())
@@ -390,7 +413,7 @@ def main():
     assert idle_session.wait(140)
     result("Idle shutdown closed the app", not claude_pids() and "Switched Claude Desktop back" in idle_session.text(), idle_session.text()[-500:])
     result("Idle shutdown restored original settings",snapshot()==before)
-    result("Idle shutdown revoked key",key_status(idle_profile["inferenceGatewayApiKey"])==401)
+    result("Idle shutdown revoked key",closed_and_revoked(idle_profile["inferenceGatewayApiKey"]))
     if claude_pids():
         shot("idle-failed")
         raise RuntimeError("Idle shutdown refused")
@@ -399,11 +422,11 @@ def main():
     meta,prof=capture_profile(s,lib)
     ok = s.wait_for(r"Opened Claude Desktop", 300)
     if WIN: inspect_profile(lib,meta,prof)
-    log("Written: selected",meta.get("appliedId")==PROFILE,"names",[e["name"] for e in meta["entries"]],"url matches",prof.get("inferenceGatewayBaseUrl")==BASE,"discovery",prof.get("modelDiscoveryEnabled"),"alias length",len(prof.get("inferenceModels",[{}])[0].get("name","")))
+    log("Written: selected",meta.get("appliedId")==PROFILE,"names",[e["name"] for e in meta["entries"]],"url matches",prof.get("inferenceGatewayBaseUrl")==GATEWAYS[prof["inferenceGatewayApiKey"]],"discovery",prof.get("modelDiscoveryEnabled"),"alias length",len(prof.get("inferenceModels",[{}])[0].get("name","")))
     key = prof.get("inferenceGatewayApiKey", "")
     written = (ok and meta.get("appliedId") == PROFILE and [e.get("name") for e in meta.get("entries", [])] == ["Acme", "Unsloth"]
-               and prof.get("inferenceGatewayBaseUrl") == BASE and re.fullmatch(r"claude-unsloth-[a-f0-9]{32}", prof.get("inferenceModels", [{}])[0].get("name",""))
-               and prof.get("modelDiscoveryEnabled") is False and key.startswith("sk-unsloth-"))
+               and prof.get("inferenceGatewayBaseUrl") == GATEWAYS[key] and re.fullmatch(r"claude-unsloth-[a-f0-9]{32}", prof.get("inferenceModels", [{}])[0].get("name",""))
+               and prof.get("modelDiscoveryEnabled") is False and key.startswith("unsloth-claude-"))
     (OUT / "written-profile.json").write_text(json.dumps({**prof, "inferenceGatewayApiKey": key[:14] + "..."}, indent=2))
     (OUT / "written-meta.json").write_text(json.dumps(meta, indent=2))
     result("config written as designed", written, s.text()[-1500:])
@@ -423,6 +446,11 @@ def main():
     inspect_profile(lib,meta,prof)
     shot("claude-launched-by-unsloth")
     result("Claude Desktop launched", launched)
+    try:
+        urllib.request.urlopen(urllib.request.Request(BASE+"/api/inference/loaded-models",headers={"Authorization":"Bearer "+key}),timeout=10)
+        result("Studio rejects gateway token",False)
+    except urllib.error.HTTPError as error:
+        result("Studio rejects gateway token",error.code in (401,403),error.code)
     result("key works while on", key_status(key) == 200, key_status(key))
 
     # 2. chat
@@ -507,7 +535,7 @@ end tell
     result("stop: Claude quit", not claude_pids())
     after = snapshot()
     result("stop: byte-exact restore", after == before, json.dumps({"before": before, "after": after}))
-    result("stop: key revoked", key_status(key) == 401, key_status(key))
+    result("stop: key revoked", closed_and_revoked(key), key_status(key))
     shot("after-stop")
 
     # 4. kill -9 then plain start leaves Claude alone, then --app recovers
@@ -536,7 +564,7 @@ end tell
     _,prof3=capture_profile(s3,lib,key2)
     rec = s3.wait_for(r"Opened Claude Desktop", 300)
     result("--app recovers the killed session", rec and "did not exit cleanly" in s3.text(), s3.text()[-1200:])
-    result("recovery revoked the killed session's key", key_status(key2) == 401, key_status(key2))
+    result("recovery revoked the killed session's key", closed_and_revoked(key2), key_status(key2))
     time.sleep(21)
     shot("relaunched-after-recovery")
     result("Model name rotated", prof3["inferenceModels"][0]["name"] != prof["inferenceModels"][0]["name"])
@@ -544,7 +572,7 @@ end tell
     s3.wait(240)
     time.sleep(3)
     result("final: byte-exact restore", snapshot() == before, json.dumps(snapshot()))
-    result("final: key revoked", key_status(prof3["inferenceGatewayApiKey"]) == 401)
+    result("final: key revoked", closed_and_revoked(prof3["inferenceGatewayApiKey"]))
     result("final: Claude quit", not claude_pids())
     result("Recovery record removed", not record.exists())
     open_claude()

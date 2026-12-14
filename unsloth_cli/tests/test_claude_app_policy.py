@@ -105,6 +105,7 @@ def test_explicit_remote_key_can_launch_desktop(claude_app, monkeypatch):
     claude_app["while_running"] = lambda: seen.update(json.loads(path.read_text()))
     result = _start_desktop("--api-key", CLI_KEY)
     assert result.exit_code == 0, result.output
-    assert seen["inferenceGatewayBaseUrl"] == remote
-    assert seen["inferenceGatewayApiKey"] == CLI_KEY
+    assert seen["inferenceGatewayBaseUrl"].startswith("http://127.0.0.1:")
+    assert seen["inferenceGatewayApiKey"].startswith("unsloth-claude-")
+    assert CLI_KEY not in json.dumps(seen)
     assert not path.exists() and not claude_app["minted"] and CLI_KEY not in result.output

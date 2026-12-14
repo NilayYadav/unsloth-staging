@@ -7843,6 +7843,10 @@ def _app_api_key(target: _AppTarget, base: str, explicit: Optional[str], state: 
 
 def _check_app_key_source(base: str, explicit_key: Optional[str], label: str) -> None:
     if not is_loopback_url(base) and not explicit_key:
+        if label == "Claude Desktop":
+            _fail(
+                "For a remote Studio server, pass its key explicitly with --api-key or UNSLOTH_API_KEY."
+            )
         _fail(
             f"{base} isn't on this machine. --app saves the key in your {label} "
             "config, so pass the key for that server with --api-key."
@@ -8216,18 +8220,23 @@ def _check_claude_app_model(base: str, key: str, entry: dict) -> None:
         )
 
 
-def _claude_app_healthy(base: str, *, key: str, model_id: str) -> bool:
-    # Desktop's synthetic model name follows the primary. A healthy server
-    # can still be serving a different model after a Studio reload.
+def _claude_primary_matches(base: str, key: str, model_id: str) -> Optional[bool]:
     try:
         status = _http_json("GET", f"{base}/api/inference/status", key, timeout = 3)
     except (OSError, ValueError, http.client.HTTPException):
-        return False  # tolerate transient failures like the regular health check
-    if not isinstance(status, dict) or not _status_is_for(model_id, status, is_loopback_url(base)):
+        return None
+    return isinstance(status, dict) and _status_is_for(model_id, status, is_loopback_url(base))
+
+
+def _claude_app_healthy(base: str, *, key: str, model_id: str) -> bool:
+    # Block requests immediately on a failed check, but tolerate a transient
+    # status outage before closing the whole Desktop session.
+    matches = _claude_primary_matches(base, key, model_id)
+    if matches is False:
         _fail(
             f"Studio is no longer serving {model_id} as primary. Ending the Claude Desktop session."
         )
-    return True
+    return bool(matches)
 
 
 def _claude_app_root() -> Path:
@@ -8401,6 +8410,56 @@ def _legacy_claude_app_state_path() -> Path:
     return _agents_config_root() / "app" / "claude.json"
 
 
+@contextlib.contextmanager
+def _claim_claude_desktop():
+    """Publish CLI ownership to Studio while both CLI locks are held.
+
+    Studio (#21701, #21878) recognizes a live owner with a nonempty files
+    map. Only the CLI owns recovery, so we reference its private journal
+    without giving Studio any profile edits or credentials to restore.
+    """
+    path = _agents_config_root() / "app" / "claude-desktop.json"
+    files = {str(_app_state_path("claude")): {}}
+    busy = "Claude Desktop is managed by Studio. Disconnect it in Settings → Agents first."
+    old = _read_app_file(path)
+    if old is not None:
+        record = _parse_app_config(path, old)
+        owner = record.get("owner")
+        if (
+            record.get("cli_journal") != 1
+            or record.get("files") != files
+            or not isinstance(owner, dict)
+            or owner.get("kind") != "cli"
+            or _codex_app_owner_alive(owner)
+        ):
+            _fail(busy)
+        path.unlink(missing_ok = True)
+    meta = _claude_app_library() / "_meta.json"
+    # A different Studio home can still be using this same Desktop library.
+    if (
+        _parse_app_config(meta, _read_app_file(meta)).get("appliedId")
+        == "00000000-0000-4000-8000-00000000051a"
+    ):
+        _fail(busy)
+    owner = {**_codex_app_owner(), "kind": "cli"}
+    claim = json.dumps({"cli_journal": 1, "owner": owner, "files": files})
+    # Publish a complete record without replacing a concurrent Studio switch.
+    with tempfile.TemporaryDirectory(dir = path.parent) as tmp:
+        pending = Path(tmp) / path.name
+        _write_app_file(pending, claim)
+        try:
+            os.link(pending, path)
+        except FileExistsError:
+            _fail(busy)
+        except OSError as exc:
+            _fail(f"Couldn't reserve Claude Desktop at {path}: {exc}")
+    try:
+        yield
+    finally:
+        if _read_app_file(path) == claim:
+            path.unlink(missing_ok = True)
+
+
 def _claude_app_library() -> Path:
     library = _claude_app_root() / "configLibrary"
     if library.is_symlink():
@@ -8505,12 +8564,15 @@ def _recover_claude_app() -> Optional[dict]:
 
 
 def _claude_app_session(base: str, explicit_key: Optional[str], entry: dict) -> None:
+    from unsloth_cli._claude_desktop_gateway import Gateway
+
     library = _claude_app_library()
     target = _AppTarget("claude", "Claude Desktop", library / f"{_CLAUDE_APP_PROFILE}.json")
     meta_path = library / "_meta.json"
     state, key_id = {}, None
     saved = False
     launched = None
+    gateway = None
     try:
         if not _quit_claude_app(ask = True):
             _fail("Couldn't quit Claude Desktop. Quit it and re-run.")
@@ -8522,17 +8584,23 @@ def _claude_app_session(base: str, explicit_key: Optional[str], entry: dict) -> 
             e for e in entries if not (isinstance(e, dict) and e.get("id") == _CLAUDE_APP_PROFILE)
         ]
         state_path, state, profile_text, key, key_id = _open_app_config(target, base, explicit_key)
+        try:
+            gateway = Gateway(
+                base,
+                key,
+                entry["id"],
+                lambda: bool(_claude_primary_matches(base, key, entry["id"])),
+            )
+            gateway.start()
+        except (OSError, RuntimeError) as exc:
+            _fail(f"Couldn't start the local Claude Desktop gateway: {exc}")
         profile = {
             "deploymentDisplayName": "Unsloth",
             "inferenceProvider": "gateway",
-            "inferenceGatewayBaseUrl": base,
-            "inferenceGatewayApiKey": key,
+            "inferenceGatewayBaseUrl": gateway.base_url,
+            "inferenceGatewayApiKey": gateway.token,
             "inferenceGatewayAuthScheme": "bearer",
-            # Desktop needs a Claude-like name. A fixed name can match a Studio alias
-            # and send the request to another model or even an external Connection.
-            "inferenceModels": [
-                {"name": f"claude-unsloth-{os.urandom(16).hex()}", "labelOverride": entry["id"]}
-            ],
+            "inferenceModels": [{"name": gateway.route, "labelOverride": entry["id"]}],
             "modelDiscoveryEnabled": False,
             "inferenceStreamIdleTimeoutSec": 1800,
         }
@@ -8577,6 +8645,9 @@ def _claude_app_session(base: str, explicit_key: Optional[str], entry: dict) -> 
     finally:
         previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
+            if gateway is not None:
+                with contextlib.suppress(OSError):
+                    gateway.stop()
             if saved:
                 _switch_claude_app_back(state_path, new_state, launched)
                 with contextlib.suppress(OSError):
@@ -9076,6 +9147,7 @@ def claude(
             lock.parent.mkdir(parents = True, exist_ok = True, mode = 0o700)
             if not ctx.with_resource(_locked_file(lock, blocking = False)):
                 _fail("Another `unsloth start claude --app` is running. Stop that one first.")
+        ctx.with_resource(_claim_claude_desktop())
         running = _recover_claude_app()
         if running is not None:
             _fail(
