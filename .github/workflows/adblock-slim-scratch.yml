@@ -40,7 +40,7 @@ jobs:
         run: cargo test --no-fail-fast
       - name: Real download through the real proxy
         working-directory: studio/src-tauri
-        run: cargo test scratch -- --ignored --nocapture
+        run: cargo test real_download -- --ignored --nocapture
       - name: Build app
         working-directory: studio/src-tauri
         run: cargo build --features tauri/custom-protocol
@@ -95,3 +95,41 @@ jobs:
           launch 40
           [ "$(mtime)" != "$stale" ] && echo "LIST stale cache refreshed" || { echo "stale cache was not refreshed"; failed=1; }
           exit $failed
+  sites:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev xvfb dbus-x11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: studio/src-tauri -> target
+      - name: Frontend build
+        working-directory: studio/frontend
+        run: |
+          npm ci --no-fund --no-audit
+          npm run build
+      - name: Real sites through the real proxy, off and on
+        run: |
+          cd studio/src-tauri
+          cargo test --no-run 2>&1 | tail -3
+          bin=$(cargo test --no-run --message-format=json 2>/dev/null | python3 -c "import sys,json;print([json.loads(l)['executable'] for l in sys.stdin if l.startswith('{') and json.loads(l).get('executable') and json.loads(l).get('profile',{}).get('test')][-1])")
+          ADBLOCK=0 PORT_FILE=/tmp/port_off "$bin" hold_proxy_open --ignored > /tmp/p_off.log 2>&1 &
+          ADBLOCK=1 PORT_FILE=/tmp/port_on "$bin" hold_proxy_open --ignored > /tmp/p_on.log 2>&1 &
+          for i in $(seq 1 60); do [ -s /tmp/port_off ] && [ -s /tmp/port_on ] && break; sleep 1; done
+          cat /tmp/port_off /tmp/port_on
+          mkdir /tmp/pw && cd /tmp/pw && npm init -y > /dev/null && npm i playwright > /dev/null 2>&1 && npx playwright install --with-deps chromium > /dev/null 2>&1
+          cp "$GITHUB_WORKSPACE/.github/adblock-sites.js" run.js
+          xvfb-run -a node run.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: site-shots
+          path: /tmp/shots

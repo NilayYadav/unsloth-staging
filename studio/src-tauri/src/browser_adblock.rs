@@ -248,6 +248,19 @@ mod scratch {
 
     #[test]
     #[ignore]
+    fn hold_proxy_open() {
+        tauri::async_runtime::block_on(async {
+            if std::env::var("ADBLOCK").as_deref() == Ok("1") {
+                assert!(load(&fetch().await.unwrap()));
+            }
+            let address = crate::browser_proxy::address().unwrap();
+            std::fs::write(std::env::var("PORT_FILE").unwrap(), address.port().to_string()).unwrap();
+            tokio::time::sleep(Duration::from_secs(3000)).await;
+        });
+    }
+
+    #[test]
+    #[ignore]
     fn real_download_blocks_in_the_real_proxy() {
         tauri::async_runtime::block_on(async {
             let proxy = crate::browser_proxy::address().unwrap();
