@@ -63,6 +63,9 @@ def shot(name):
 
 
 def roots():
+    if not WIN and not MAC:
+        from unsloth_cli.commands.start import _claude_app_root
+        return [_claude_app_root()]
     if MAC:
         return [Path.home() / "Library" / "Application Support" / "Claude-3p"]
     local = Path(os.environ["LOCALAPPDATA"])
@@ -80,6 +83,9 @@ def snapshot():
 
 
 def claude_pids():
+    if not WIN and not MAC:
+        from unsloth_cli.commands.start import _claude_app_pids
+        return _claude_app_pids()
     if MAC:
         out = subprocess.run(["pgrep", "-x", "Claude"], capture_output=True, text=True).stdout
     else:
@@ -405,6 +411,35 @@ def api(path="",payload=None,expected=200):
             raise
         return {}
 
+def linux_chat():
+    def screenshot(name):
+        subprocess.run(["scrot",str(OUT/(name+".png"))],check=True)
+    screenshot("linux-started")
+    mainlog=roots()[0]/"logs"/"main.log"
+    raw=mainlog.read_text(errors="replace")
+    result("Linux app discovered the local model", "3P mode active" in raw and "Model discovery: 1 found" in raw)
+    # First launch can have a Continue button. Use the same positions as the interactive tests.
+    time.sleep(8)
+    subprocess.run(["xdotool","mousemove","550","452","click","1"])
+    time.sleep(7)
+    screenshot("linux-ready")
+    n0=messages_count()
+    subprocess.run(["xdotool","mousemove","570","415","click","1"])
+    subprocess.run(["xdotool","type","--delay","28","What is the capital of France? Reply with one word. Do not use any tools."])
+    time.sleep(1)
+    subprocess.run(["xdotool","key","Return"])
+    time.sleep(14)
+    screenshot("linux-sent")
+    for _ in range(120):
+        time.sleep(6)
+        if "Session initialization failed" in mainlog.read_text(errors="replace"): break
+        if messages_count()>n0 and active_requests(None)==0: break
+    time.sleep(10)
+    screenshot("linux-reply")
+    result("Linux Desktop called Studio messages",messages_count()>n0)
+    result("Claude Code started", "Session initialization failed" not in mainlog.read_text(errors="replace"))
+
+
 def studio_test(lib,before):
     from unsloth_cli.commands.start import _agents_config_root
     current=api()
@@ -412,13 +447,14 @@ def studio_test(lib,before):
     try:
         state=api("/connect",{"restart":True})
     except Exception:
-        shot("connect-error")
+        if MAC or WIN: shot("connect-error")
         log("pids after failed connect", claude_pids())
         raise
     status=state['claude']
     result("Studio launched Claude Desktop", state['status']=='connected' and status['connected'] and status['running'])
     time.sleep(20)
     if WIN or MAC: shot("studio-desktop")
+    else: linux_chat()
     config=json.loads((lib/"_meta.json").read_text())
     profile=json.loads((lib/(config["appliedId"]+".json")).read_text())
     record=_agents_config_root()/"app"/"claude-desktop.json"
@@ -439,7 +475,6 @@ def studio_test(lib,before):
     result("Studio gateway advertises model",bool(models['first_id']))
     reply=call("/v1/messages",{"model":models["first_id"],"max_tokens":12,"messages":[{"role":"user","content":"Reply with OK."}]})
     result("Studio gateway completed local model request",reply['type']=='message' and bool(reply.get("content")))
-    shot("studio-request-complete")
     other=subprocess.run([UNSLOTH,"start","claude","--app"], capture_output=True,text=True,timeout=60,stdin=subprocess.DEVNULL)
     result("CLI refused during Studio session", other.returncode==1 and "Another" in other.stdout+other.stderr)
     if WIN:
@@ -471,11 +506,11 @@ def main():
     (lib / "_meta.json").write_text('{\n  "appliedId": "%s",\n  "entries": [{"id": "%s", "name": "Acme"}]\n}\n' % (ACME, ACME))
     before = snapshot()
     (OUT / "before.json").write_text(json.dumps(before, indent=2))
+    if not MAC and not WIN:
+        studio_test(lib,before)
+        if not all(item["pass"] for item in RESULTS.values()): raise RuntimeError("Linux check failed")
+        return
     quit_claude()
-
-    studio_test(lib,before)
-    log("All Studio checks complete")
-    return
 
     # Check idle shutdown separately from the interactive chat.
     idle_session = Session("idle", "--app")

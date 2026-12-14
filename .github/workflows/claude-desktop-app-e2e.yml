@@ -1,4 +1,4 @@
-name: Claude Desktop app e2e (staging)
+name: Claude Desktop CLI and Studio on macOS, Windows and Linux (staging)
 
 on:
   push:
@@ -14,9 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 170
     defaults:
       run:
         shell: bash
@@ -132,14 +132,59 @@ jobs:
             e2e-out/results.json
             e2e-out/*.png
 
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      E2E_OUT: ${{ github.workspace }}/e2e-out
+      STUDIO_LOG: ${{ github.workspace }}/e2e-out/studio.log
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native Claude Desktop and X11 dependencies
+        run: |
+          sudo curl --retry 3 -fsSLo /usr/share/keyrings/claude-desktop-archive-keyring.asc https://downloads.claude.ai/claude-desktop/key.asc
+          echo "deb [signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" | sudo tee /etc/apt/sources.list.d/claude-desktop.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq claude-desktop xvfb xauth xdotool scrot openbox gnome-keyring dbus-x11
+          command -v claude-desktop
+          dpkg-query -W claude-desktop
+      - name: Install Studio and launch with a test display
+        run: |
+          mkdir -p "$E2E_OUT"
+          ./install.sh --local --no-torch > "$E2E_OUT/install.log" 2>&1 || { tail -50 "$E2E_OUT/install.log"; exit 1; }
+          export UNSLOTH_BIN="$HOME/.unsloth/studio/unsloth_studio/bin/unsloth"
+          export STUDIO_PY="$HOME/.unsloth/studio/unsloth_studio/bin/python"
+          xvfb-run -a -s "-screen 0 1100x780x24" dbus-run-session -- bash -e <<'EOF'
+          printf "test-session" | gnome-keyring-daemon --unlock --components=secrets > "$E2E_OUT/keyring.log"
+          openbox > "$E2E_OUT/openbox.log" 2>&1 &
+          "$UNSLOTH_BIN" studio -H 127.0.0.1 -p 8888 > "$STUDIO_LOG" 2>&1 &
+          for i in $(seq 1 120); do curl -sf http://127.0.0.1:8888/api/health >/dev/null && break; sleep 3; done
+          curl -sf http://127.0.0.1:8888/api/health >/dev/null
+          "$UNSLOTH_BIN" start claude --model unsloth/granite-4.0-h-micro-GGUF --gguf-variant Q4_K_M --max-seq-length 65536 --no-launch > "$E2E_OUT/load.log" 2>&1 || { grep -viE 'sk-unsloth|AUTH_TOKEN|API_KEY|export |unset ' "$E2E_OUT/load.log" | tail -10; exit 1; }
+          "$STUDIO_PY" ci-e2e/claude_desktop_e2e.py
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-linux
+          retention-days: 2
+          path: |
+            e2e-out/results.json
+            e2e-out/*.png
+
   cli:
-    name: CLI tests on ${{ matrix.os }}
+    name: CLI and Desktop unit tests on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [macos-latest, windows-latest]
     env:
       PYTHONUTF8: '1'
       UNSLOTH_NO_TORCH: '1'
