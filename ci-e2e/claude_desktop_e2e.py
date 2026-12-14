@@ -416,10 +416,13 @@ def studio_test(lib,before):
     if WIN or MAC: shot("studio-desktop")
     config=json.loads((lib/"_meta.json").read_text())
     profile=json.loads((lib/(config["appliedId"]+".json")).read_text())
-    key=profile['inferenceGatewayApiKey']
-    GATEWAYS[key]=profile["inferenceGatewayBaseUrl"]
     record=_agents_config_root()/"app"/"claude-desktop.json"
     journal=json.loads(record.read_text())
+    written=next(item["wrote"] for item in journal["files"].values() if "inferenceGatewayApiKey" in item.get("wrote",{}))
+    key=written["inferenceGatewayApiKey"]
+    assert key.startswith("unsloth-claude-") and profile["inferenceGatewayBaseUrl"]==written["inferenceGatewayBaseUrl"]
+    log("Desktop changed profile fields", [k for k in written if profile.get(k)!=written[k]], "new fields",list(profile.keys()-written.keys()))
+    GATEWAYS[key]=profile["inferenceGatewayBaseUrl"]
     KEY_IDS[key]=journal['key_id']
     result("Studio recovery omits Studio credential", "key" not in journal and journal['owner']['kind']=='studio')
     result("Studio profile active with model discovery", bool(claude_pids()) and config['appliedId']=="00000000-0000-4000-8000-00000000051a" and profile.get('modelDiscoveryEnabled') is True and not profile.get("autoModeEnabled") and not profile.get("coworkEgressAllowedHosts"))
@@ -446,7 +449,9 @@ def studio_test(lib,before):
     else:
         closed=api("/disconnect",{})
     result("Studio disconnected and quit app", not closed["claude"]["connected"] and not claude_pids())
-    result("Studio byte-exact profile restore",snapshot()==before and not record.exists())
+    result("Studio byte-exact profile restore",snapshot()==before and not record.exists(),list(snapshot().keys()))
+    if snapshot()!=before:
+        for p in lib.glob("*.json"): log("Keys remaining",p.name,list(json.loads(p.read_text()).keys()))
     result("Studio gateway stopped and key revoked",closed_and_revoked(key))
 
 

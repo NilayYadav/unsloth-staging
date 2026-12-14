@@ -394,8 +394,15 @@ def apply_profile(
 
 
 def _restore_keys(config: dict, record: dict, notes: list, path: Path) -> None:
-    for key, wrote in (record.get("wrote") or {}).items():
-        if config.get(key, _MISSING) != wrote:
+    written = record.get("wrote") or {}
+    # Desktop can replace the token with a keychain reference at launch. Restore the
+    # credentials and endpoint together while our temporary endpoint is selected.
+    # A user who switched providers meanwhile owns the new credential.
+    endpoint = "inferenceGatewayBaseUrl"
+    owns_gateway = endpoint in written and config.get(endpoint) == written[endpoint]
+    for key, wrote in written.items():
+        gateway_key = key == "inferenceGatewayApiKey"
+        if config.get(key, _MISSING) != wrote and not (gateway_key and owns_gateway):
             notes.append(f"Left {key} in {path} as is: it changed while Claude was on Unsloth.")
             continue
         previous = (record.get("previous") or {}).get(key, _MISSING)

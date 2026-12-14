@@ -234,6 +234,36 @@ def test_restore_puts_back_a_pinned_model_list_and_old_values(tmp_path):
     assert json.loads(third.profile.read_text()) == old
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_restore_handles_a_gateway_key_rewritten_by_desktop(tmp_path, existing):
+    targets = cda.target_paths("darwin", tmp_path)
+    profile = targets.third_party[0].profile
+    if existing:
+        _write(
+            profile,
+            '{"inferenceGatewayBaseUrl":"https://previous.example","inferenceGatewayApiKey":"original"}',
+        )
+    before = profile.read_bytes() if existing else None
+    files = cda.snapshot(targets)
+    cda.apply_profile(targets, files, "http://127.0.0.1:4242", TOKEN, cda.write_file)
+    config = cda.read_json(profile)
+    config["inferenceGatewayApiKey"] = "keychain-reference"
+    cda.write_file(profile, json.dumps(config))
+    assert not cda.restore_profile(files, cda.write_file)
+    assert (profile.read_bytes() if profile.exists() else None) == before
+
+
+def test_restore_preserves_a_replacement_gateway_and_credential(tmp_path):
+    targets = cda.target_paths("darwin", tmp_path)
+    profile = targets.third_party[0].profile
+    files = cda.snapshot(targets)
+    cda.apply_profile(targets, files, "http://127.0.0.1:4242", TOKEN, cda.write_file)
+    changed = {"inferenceGatewayBaseUrl": "https://new.example", "inferenceGatewayApiKey": "new"}
+    cda.write_file(profile, json.dumps({**cda.read_json(profile), **changed}))
+    cda.restore_profile(files, cda.write_file)
+    assert cda.read_json(profile) == changed
+
+
 def test_restore_keeps_a_key_the_user_changed_meanwhile(tmp_path):
     targets = cda.target_paths("darwin", tmp_path)
     normal = targets.normal_configs[0]
