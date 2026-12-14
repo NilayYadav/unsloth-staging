@@ -19,7 +19,10 @@ def windows_package() -> Optional[Path]:
     """MSIX apps launch through their registered identity, even with no readable exe."""
     result = subprocess.run(
         ["powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name Claude).InstallLocation"],
-        capture_output = True, text = True, timeout = 15, check = True,
+        capture_output = True,
+        text = True,
+        timeout = 15,
+        check = True,
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     location = result.stdout.strip()
@@ -32,7 +35,9 @@ def windows_command(path: Optional[Path]) -> list:
     if path and path.name.lower() == "claude.exe":
         return [str(path)]
     return [
-        "powershell", "-NoProfile", "-Command",
+        "powershell",
+        "-NoProfile",
+        "-Command",
         r'Start-Process "shell:AppsFolder\$((Get-AppxPackage -Name Claude).PackageFamilyName)!Claude"',
     ]
 
@@ -53,13 +58,23 @@ def desktop_pids() -> list:
         name = "Claude" if sys.platform == "darwin" else "claude-desktop"
         command = ["pgrep", "-u", str(os.getuid()), "-x", name]
     try:
-        result = subprocess.run(command, capture_output = True, text = True, timeout = 15, creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = subprocess.run(
+            command,
+            capture_output = True,
+            text = True,
+            timeout = 15,
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     except (OSError, subprocess.SubprocessError):
-        raise OSError("Couldn't check whether Claude Desktop is open. Check your installation and re-run.")
+        raise OSError(
+            "Couldn't check whether Claude Desktop is open. Check your installation and re-run."
+        )
     if os.name != "nt" and result.returncode == 1:
         return []
     if result.returncode:
-        raise OSError("Couldn't check whether Claude Desktop is open. Check your installation and re-run.")
+        raise OSError(
+            "Couldn't check whether Claude Desktop is open. Check your installation and re-run."
+        )
     return [int(pid) for pid in result.stdout.split() if pid.isdigit()]
 
 
@@ -76,6 +91,14 @@ def linux_main_pid(pids: list) -> Optional[int]:
                 ):
                     return pid
     return None
+
+
+def desktop_env(environ: dict) -> dict:
+    """Leave room in Linux's 108-byte Unix socket path for Chromium's singleton socket."""
+    env = dict(environ)
+    if sys.platform == "linux" and len(os.fsencode(env.get("TMPDIR", ""))) > 70:
+        env.pop("TMPDIR")
+    return env
 
 
 def wait_for_launch(launcher, processes) -> set:

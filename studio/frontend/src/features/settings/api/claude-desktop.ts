@@ -126,7 +126,6 @@ export async function setClaudeDesktopMappings(
   return (await res.json()) as ClaudeDesktopMappingsResult;
 }
 
-
 /** Where a model's shared run settings live and what bounds them (trained context, MTP heads,
  *  the memory guard). */
 export async function fetchDesktopAppModelSettings(
@@ -136,7 +135,9 @@ export async function fetchDesktopAppModelSettings(
     `${BASE}/model-settings?model=${encodeURIComponent(model)}`,
   );
   if (!res.ok) {
-    throw new Error(await readFastApiError(res, "Failed to read the model's settings"));
+    throw new Error(
+      await readFastApiError(res, "Failed to read the model's settings"),
+    );
   }
   return await res.json();
 }

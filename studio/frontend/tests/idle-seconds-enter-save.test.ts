@@ -24,15 +24,16 @@ let hold: Promise<void> | null = null;
 
 const react = {
   useState<T>(initial: T) {
-    const slot = (slots[cursor++] ??= { value: initial });
+    slots[cursor] ??= { value: initial };
+    const slot = slots[cursor++];
     return [slot.value, (next: T) => { slot.value = next; }];
   },
   useEffect(effect: () => void) {
     if (mounting) effect();
   },
   useRef<T>(initial: T) {
-    const slot = (refSlots[refCursor++] ??= { current: initial });
-    return slot;
+    refSlots[refCursor] ??= { current: initial };
+    return refSlots[refCursor++];
   },
 };
 
@@ -81,8 +82,10 @@ function walk(node: unknown, found: StubElement[] = []): StubElement[] {
 
 function mount(component: (props: Record<string, never>) => unknown) {
   slots = [];
+  refSlots = [];
   const render = () => {
     cursor = 0;
+    refCursor = 0;
     return walk(component({}));
   };
   mounting = true;

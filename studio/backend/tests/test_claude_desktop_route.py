@@ -33,6 +33,7 @@ ALICE = AccountContext("a" * 32, "alice")
 
 @pytest.fixture
 def mac(monkeypatch, tmp_path):
+    monkeypatch.setattr(session, "policy_error", lambda: None)
     real_targets = cd.target_paths
     home = tmp_path / "home"
     app = home / "Applications" / "Claude.app"
@@ -125,7 +126,7 @@ def test_status_reports_an_installed_idle_claude(mac, monkeypatch):
         "supported": True,
         "installed": True,
         "app_path": str(mac["app"]),
-        "download_url": "https://claude.ai/download",
+        "download_url": "" if sys.platform == "linux" else "https://claude.ai/download",
         "connected": False,
         "held_by": None,
         "held_by_pid": None,
@@ -137,7 +138,7 @@ def test_status_reports_an_installed_idle_claude(mac, monkeypatch):
     }
 
 
-def test_status_off_macos_and_without_the_app(mac, monkeypatch):
+def test_status_unsupported_and_without_the_app(mac, monkeypatch):
     monkeypatch.setattr(cd, "can_launch", lambda platform = None: False)
     body = _client(monkeypatch).get(URL).json()
     assert body["supported"] is False and body["installed"] is False
@@ -145,7 +146,7 @@ def test_status_off_macos_and_without_the_app(mac, monkeypatch):
     monkeypatch.setattr(cd, "app_path", lambda platform = None, home = None: None)
     body = _client(monkeypatch).get(URL).json()
     assert body["supported"] is True and body["installed"] is False
-    assert body["download_url"] == cd.DOWNLOAD_URL
+    assert body["download_url"] == ("" if sys.platform == "linux" else cd.DOWNLOAD_URL)
 
 
 def test_only_the_owner_in_a_ui_session_reaches_it(mac, monkeypatch):
@@ -182,6 +183,7 @@ def test_connect_switches_claude_to_a_backend_gateway_and_disconnect_restores(ma
     state = json.loads(mac["state"].read_text())
     assert state["owner"]["kind"] == "studio" and state["key_id"] == 41
     assert state["base"] == "http://testserver"
+    assert state["username"] and STUDIO_KEY not in mac["state"].read_text()
     assert session._live.gateway.upstream_key == STUDIO_KEY
     # Connecting twice keeps the one session.
     assert client.post(f"{URL}/connect", json = {}).json()["status"] == "connected"
@@ -233,12 +235,12 @@ def test_a_claude_that_will_not_quit_changes_nothing(mac, monkeypatch):
     assert mac["revoked"] == [41]
 
 
-def test_connect_off_macos_and_without_the_app_are_clear_errors(mac, monkeypatch):
+def test_connect_unsupported_and_without_the_app_are_clear_errors(mac, monkeypatch):
     client = _client(monkeypatch)
     monkeypatch.setattr(cd, "app_path", lambda platform = None, home = None: None)
     response = client.post(f"{URL}/connect", json = {})
     assert response.status_code == 409
-    assert "https://claude.ai/download" in response.json()["detail"]
+    assert ("PATH" if sys.platform == "linux" else cd.DOWNLOAD_URL) in response.json()["detail"]
     monkeypatch.setattr(cd, "can_launch", lambda platform = None: False)
     response = client.post(f"{URL}/connect", json = {})
     assert response.status_code == 409 and "macOS" in response.json()["detail"]
@@ -259,10 +261,42 @@ def test_a_failed_open_is_rolled_back(mac, monkeypatch):
 
     monkeypatch.setattr(cd, "open_app", broken_open)
     response = _client(monkeypatch).post(f"{URL}/connect", json = {})
-    assert response.status_code == 500
+    assert response.status_code == 409 and "failed to start" in response.json()["detail"]
     assert mac["config"].read_text() == USER_CLAUDE
     assert not mac["state"].exists() and not mac["profile"].exists()
     assert mac["revoked"] == [41] and session._live is None
+
+
+def test_studio_respects_managed_profiles_before_minting(mac, monkeypatch):
+    monkeypatch.setattr(session, "policy_error", lambda: "Managed device")
+    response = _client(monkeypatch).post(f"{URL}/connect", json = {})
+    assert response.status_code == 409 and not mac["minted"] and not mac["opened"]
+    assert mac["config"].read_text() == USER_CLAUDE
+
+
+def test_disconnect_retries_after_tray_quit_without_losing_state(mac, monkeypatch):
+    client = _client(monkeypatch)
+    assert client.post(f"{URL}/connect", json = {}).status_code == 200
+    mac["quits"] = False
+    response = client.post(f"{URL}/disconnect")
+    assert response.status_code == 409 and "did not quit" in response.json()["detail"]
+    assert mac["state"].exists() and session._live and not mac["revoked"]
+    assert json.loads(mac["config"].read_text())["deploymentMode"] == "3p"
+    mac["running"] = False
+    assert client.post(f"{URL}/disconnect").status_code == 200
+    assert not mac["state"].exists() and mac["revoked"] == [41]
+    assert mac["config"].read_text() == USER_CLAUDE
+
+
+def test_shutdown_defers_restore_if_desktop_is_still_open(mac, monkeypatch):
+    assert _client(monkeypatch).post(f"{URL}/connect", json = {}).status_code == 200
+    mac["quits"] = False
+    session.shutdown()
+    assert mac["state"].exists() and mac["revoked"] == [41] and session._live is None
+    mac["running"] = False
+    monkeypatch.setattr(cd, "owner_alive", lambda owner: False)
+    session.recover()
+    assert not mac["state"].exists() and mac["config"].read_text() == USER_CLAUDE
 
 
 def test_a_terminal_session_holds_claude_until_it_stops(mac, monkeypatch):
@@ -384,7 +418,14 @@ def test_claude_follows_the_first_model_studio_has_loaded(monkeypatch):
     fake._openai_model_objects = lambda: loaded
     monkeypatch.setitem(sys.modules, "routes.inference", fake)
     assert session.loaded_model() is None
-    loaded[:] = [{"id": "unsloth/Qwen3.6-GGUF", "context_length": 8192}, {"id": "other"}]
+    loaded[:] = [
+        {"id": "audio", "task": "tts"},
+        {"id": "remote", "connection": "external"},
+        {"id": "cold", "loaded": False},
+    ]
+    assert session.loaded_model() is None
+    assert not session.is_loaded("audio")
+    loaded.extend([{"id": "unsloth/Qwen3.6-GGUF", "context_length": 8192}, {"id": "other"}])
     model = session.loaded_model()
     assert model.model_id == "unsloth/Qwen3.6-GGUF" and model.max_tokens == 8192
 

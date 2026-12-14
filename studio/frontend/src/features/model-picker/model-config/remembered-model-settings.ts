@@ -28,7 +28,10 @@ export type RememberedSettingsDeps = {
 
 const DEFAULT_DEPS: RememberedSettingsDeps = { sync: syncModelOverride };
 
-export type RememberedSettingsKey = { modelId: string; ggufVariant: string | null };
+export type RememberedSettingsKey = {
+  modelId: string;
+  ggufVariant: string | null;
+};
 
 /** The key Run settings saves a loaded model's settings under, from its load path and quant:
  *  residentModelConfigTarget's rules (a loose .gguf has no variant, a quant-less cached snapshot

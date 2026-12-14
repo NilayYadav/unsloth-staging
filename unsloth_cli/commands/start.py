@@ -8373,13 +8373,14 @@ def _quit_claude_app(ask: bool, launched: Optional[set] = None) -> bool:
 
 
 def _open_claude_app() -> set:
+    from studio.backend.utils import claude_desktop_platform as native
+
     if sys.platform == "darwin":
         command = ["open", "-b", "com.anthropic.claudefordesktop"]
     elif os.name == "nt":
         local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         squirrel = local / "AnthropicClaude" / "Update.exe"
-        from studio.backend.utils.claude_desktop_platform import windows_command
-        command = windows_command(squirrel if squirrel.exists() else None)
+        command = native.windows_command(squirrel if squirrel.exists() else None)
     else:
         command = ["claude-desktop"]
     try:
@@ -8389,12 +8390,12 @@ def _open_claude_app() -> set:
             stdout = subprocess.DEVNULL,
             stderr = subprocess.DEVNULL,
             start_new_session = True,
+            env = native.desktop_env(os.environ),
         )
     except OSError:
         _fail("Couldn't open Claude Desktop. Check that it is installed and re-run.")
-    from studio.backend.utils.claude_desktop_platform import wait_for_launch
     try:
-        return wait_for_launch(launcher, _claude_app_pids)
+        return native.wait_for_launch(launcher, _claude_app_pids)
     except OSError as exc:
         _fail(str(exc))
 
@@ -9161,7 +9162,9 @@ def claude(
                 _fail(f"Refusing to lock Claude Desktop through a symlink at {lock}.")
             lock.parent.mkdir(parents = True, exist_ok = True, mode = 0o700)
             if not ctx.with_resource(_locked_file(lock, blocking = False)):
-                _fail("Another `unsloth start claude --app` is running. Stop that one first.")
+                _fail(
+                    "Another session is using Claude Desktop. Disconnect it in Studio or stop the other `unsloth start claude --app` first."
+                )
         ctx.with_resource(_claim_claude_desktop())
         running = _recover_claude_app()
         if running is not None:

@@ -283,10 +283,7 @@ def app_path(platform: Optional[str] = None, home: Optional[Path] = None) -> Opt
 _MISSING = {"__unsloth_missing__": True}
 
 
-def profile_values(
-    base_url: str,
-    token: str,
-) -> dict:
+def profile_values(base_url: str, token: str) -> dict:
     """Configure inference without granting automatic actions or changing network access."""
     return {
         "inferenceProvider": "gateway",
@@ -323,8 +320,10 @@ def read_json(path: Path) -> Optional[dict]:
 
 
 def read_text(path: Path) -> Optional[str]:
+    # Preserve CRLF in the recovery journal so a Windows profile round-trips exactly.
     try:
-        return path.read_text(encoding = "utf-8")
+        with path.open(encoding = "utf-8", newline = "") as handle:
+            return handle.read()
     except FileNotFoundError:
         return None
 
@@ -474,7 +473,10 @@ def quit_app(timeout: float = 30.0) -> None:
             command = ["kill", "-TERM", str(pid)]
     with contextlib.suppress(subprocess.TimeoutExpired):
         subprocess.run(
-            command, capture_output = True, timeout = timeout, env = launch_env(),
+            command,
+            capture_output = True,
+            timeout = timeout,
+            env = launch_env(),
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
@@ -500,17 +502,40 @@ def launch_env(environ: Optional[dict] = None, home: Optional[Path] = None) -> d
     env = {name: environ[name] for name in LAUNCH_ENV_PASSTHROUGH if environ.get(name)}
     env["HOME"] = str(home or user_home())
     if sys.platform == "win32":
-        for name in ("SystemRoot", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-                     "USERNAME", "TEMP", "TMP", "ProgramFiles", "ProgramData", "ComSpec"):
+        for name in (
+            "SystemRoot",
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "USERNAME",
+            "TEMP",
+            "TMP",
+            "ProgramFiles",
+            "ProgramData",
+            "ComSpec",
+        ):
             if environ.get(name):
                 env[name] = environ[name]
         system = Path(env.get("SystemRoot", r"C:\Windows")) / "System32"
-        env["PATH"] = ";".join(map(str, (system, system.parent, system / "WindowsPowerShell" / "v1.0")))
+        env["PATH"] = ";".join(
+            map(str, (system, system.parent, system / "WindowsPowerShell" / "v1.0"))
+        )
         return env
     if sys.platform == "linux":
-        for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
-                     "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS",
-                     "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_CACHE_HOME"):
+        for name in (
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_RUNTIME_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_DATA_DIRS",
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_TYPE",
+            "XDG_CACHE_HOME",
+        ):
             if environ.get(name):
                 env[name] = environ[name]
     env["PATH"] = LAUNCH_PATH
@@ -522,7 +547,7 @@ def launch_env(environ: Optional[dict] = None, home: Optional[Path] = None) -> d
             env["USER"] = env["LOGNAME"] = entry.pw_name
             if entry.pw_shell:
                 env["SHELL"] = entry.pw_shell
-    return env
+    return native.desktop_env(env)
 
 
 def open_app(path: Path) -> None:
@@ -533,8 +558,12 @@ def open_app(path: Path) -> None:
     else:
         command = [str(path)]
     launcher = subprocess.Popen(
-        command, stdin = subprocess.DEVNULL, stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL,
-        env = launch_env(), start_new_session = True,
+        command,
+        stdin = subprocess.DEVNULL,
+        stdout = subprocess.DEVNULL,
+        stderr = subprocess.DEVNULL,
+        env = launch_env(),
+        start_new_session = True,
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     # Reap a long-lived Linux child without blocking the request thread.
@@ -1571,7 +1600,7 @@ STATE_NAME = "claude-desktop.json"
 
 def state_path(agents_root: Path) -> Path:
     """Where a live switch is recorded. The CLI and Studio share it, so only one runs at a time and
-    either one switches the app back after the other crashed."""
+    each restores its own changes after a crash."""
     return Path(agents_root) / "app" / STATE_NAME
 
 

@@ -101,7 +101,7 @@ test("an older backend or a non-owner hides the card instead of erroring", async
   }
 });
 
-test("connect errors carry the backend's message (not installed, macOS only)", async () => {
+test("connect errors carry the backend's message (missing installation)", async () => {
   const c = client(() =>
     Response.json(
       {

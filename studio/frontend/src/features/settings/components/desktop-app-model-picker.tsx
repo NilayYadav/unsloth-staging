@@ -2,17 +2,19 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  Command,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import {
-  Search01Icon,
-  Tick02Icon,
-  UnfoldMoreIcon,
-} from "@hugeicons/core-free-icons";
+import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import type { DesktopAppModel } from "../api/claude-desktop";
@@ -98,7 +100,6 @@ export function DesktopAppModelPicker({
           aria-label={t("settings.agents.desktopApps.models.pickerLabel", {
             route: routeName,
           })}
-          aria-haspopup="listbox"
           disabled={disabled}
           data-value={value}
           className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg bg-muted/50 px-2.5 py-1 text-left text-ui-12 text-foreground outline-none ring-1 ring-inset ring-border hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
@@ -124,15 +125,10 @@ export function DesktopAppModelPicker({
         sideOffset={6}
         className="w-(--radix-popover-trigger-width) min-w-64 gap-0 overflow-hidden p-0"
       >
-        <div className="flex flex-none items-center gap-2 border-b border-border/60 px-3 py-2">
-          <HugeiconsIcon
-            icon={Search01Icon}
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
-          <input
-            type="text"
+        <Command shouldFilter={false} label={routeName} className="h-auto">
+          <CommandInput
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onValueChange={setQuery}
             placeholder={t("settings.agents.desktopApps.models.find")}
             aria-label={t("settings.agents.desktopApps.models.findLabel", {
               route: routeName,
@@ -141,57 +137,48 @@ export function DesktopAppModelPicker({
             autoComplete="off"
             className="min-w-0 flex-1 border-none bg-transparent py-0.5 text-ui-12 outline-none"
           />
-        </div>
-        {loading ? (
-          <p
-            role="status"
-            className="px-3 py-2 text-ui-12 text-muted-foreground"
-          >
-            {t("settings.agents.desktopApps.models.loading")}
-          </p>
-        ) : null}
-        <div role="listbox" className="max-h-72 min-h-0 overflow-y-auto py-1">
-          {options.map((option) => {
-            const selected = option.id === value;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                onClick={() => {
-                  onChange(option.id);
-                  setOpen(false);
-                }}
-                className="flex w-full cursor-pointer items-start gap-2 px-3 py-1.5 text-left text-ui-12 hover:bg-muted focus:bg-muted focus:outline-none"
-              >
-                <span className="mt-0.5 size-3.5 shrink-0">
-                  {selected ? (
-                    <HugeiconsIcon icon={Tick02Icon} className="size-3.5" />
-                  ) : null}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{option.name}</span>
-                  {option.missing ? (
-                    <span className="mt-0.5 block truncate text-ui-10 text-muted-foreground">
-                      {t("settings.agents.desktopApps.models.notDownloaded")}
+          {loading ? (
+            <output className="px-3 py-2 text-ui-12 text-muted-foreground">
+              {t("settings.agents.desktopApps.models.loading")}
+            </output>
+          ) : null}
+          <CommandList className="max-h-72 min-h-0 overflow-y-auto py-1">
+            {options.map((option) => {
+              const selected = option.id === value;
+              return (
+                <CommandItem
+                  key={option.id}
+                  value={option.id}
+                  data-checked={selected}
+                  onSelect={() => {
+                    onChange(option.id);
+                    setOpen(false);
+                  }}
+                  className="flex w-full cursor-pointer items-start gap-2 px-3 py-1.5 text-left text-ui-12 hover:bg-muted focus:bg-muted focus:outline-none"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{option.name}</span>
+                    {option.missing ? (
+                      <span className="mt-0.5 block truncate text-ui-10 text-muted-foreground">
+                        {t("settings.agents.desktopApps.models.notDownloaded")}
+                      </span>
+                    ) : null}
+                  </span>
+                  {option.loaded ? (
+                    <span className="shrink-0 rounded-full bg-emerald-500/10 px-1.5 text-ui-10 text-emerald-700 dark:text-emerald-400">
+                      {t("settings.agents.desktopApps.models.loadedTag")}
                     </span>
                   ) : null}
-                </span>
-                {option.loaded ? (
-                  <span className="shrink-0 rounded-full bg-emerald-500/10 px-1.5 text-ui-10 text-emerald-700 dark:text-emerald-400">
-                    {t("settings.agents.desktopApps.models.loadedTag")}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-          {options.length === 0 ? (
-            <p className="px-3 py-2 text-ui-12 text-muted-foreground">
-              {t("settings.agents.desktopApps.models.empty")}
-            </p>
-          ) : null}
-        </div>
+                </CommandItem>
+              );
+            })}
+            {options.length === 0 ? (
+              <p className="px-3 py-2 text-ui-12 text-muted-foreground">
+                {t("settings.agents.desktopApps.models.empty")}
+              </p>
+            ) : null}
+          </CommandList>
+        </Command>
       </PopoverContent>
     </Popover>
   );

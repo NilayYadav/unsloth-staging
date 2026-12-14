@@ -61,18 +61,68 @@ def test_macos_paths_match_claude_desktop(tmp_path):
     assert third.profile == support / "Claude-3p" / "configLibrary" / f"{cda.PROFILE_ID}.json"
 
 
-def test_windows_paths_cover_claude_and_claude_nest(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
-    targets = cda.target_paths("win32", tmp_path)
+def test_windows_only_updates_the_profile_shared_with_the_cli(tmp_path, monkeypatch):
     local = tmp_path / "Local"
-    assert targets.normal_configs == [
-        local / "Claude" / "claude_desktop_config.json",
-        local / "Claude Nest" / "claude_desktop_config.json",
-    ]
-    assert [t.profile.parent.parent for t in targets.third_party] == [
-        local / "Claude-3p",
-        local / "Claude Nest-3p",
-    ]
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    targets = cda.target_paths("win32", tmp_path)
+    assert targets.normal_configs == [local / "Claude" / cda.CONFIG_NAME]
+    assert [t.profile.parent.parent for t in targets.third_party] == [local / "Claude-3p"]
+
+
+def test_windows_launcher_handles_msix_and_squirrel(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    package = tmp_path / "WindowsApps" / "Claude_test"
+    monkeypatch.setattr(cda.native, "windows_package", lambda: package)
+    assert cda.app_path("win32") == package
+    assert "shell:AppsFolder" in cda.native.windows_command(package)[-1]
+    updater = tmp_path / "AnthropicClaude" / "Update.exe"
+    _write(updater, "")
+    assert cda.app_path("win32") == updater
+    assert cda.native.windows_command(updater) == [str(updater), "--processStart", "claude.exe"]
+
+
+def test_windows_close_is_graceful_and_pid_scoped(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cda.native, "desktop_pids", lambda: [12, 45])
+    commands = []
+    monkeypatch.setattr(subprocess, "run", lambda command, **kw: commands.append(command))
+    cda.quit_app()
+    assert commands == [["taskkill", "/PID", "12", "/PID", "45"]]
+
+
+def test_linux_uses_the_graphical_session_and_xdg_profile(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising = False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising = False)
+    assert not cda.can_launch()
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("TMPDIR", "/tmp/" + "a" * 100)
+    monkeypatch.setenv("UNSLOTH_API_KEY", "never forward")
+    monkeypatch.setattr(cda.shutil, "which", lambda binary: str(tmp_path / binary))
+    _write(tmp_path / "claude-desktop", "")
+    assert cda.can_launch()
+    assert cda.app_path() == tmp_path / "claude-desktop"
+    assert cda.profile_roots() == ([tmp_path / "Claude"], [tmp_path / "Claude-3p"])
+    env = cda.launch_env()
+    assert env["XDG_CONFIG_HOME"] == str(tmp_path)
+    assert env["WAYLAND_DISPLAY"] == "wayland-1"
+    assert "TMPDIR" not in env and "UNSLOTH_API_KEY" not in env
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert cda.profile_roots("linux", tmp_path)[1] == [tmp_path / ".config" / "Claude-3p"]
+
+
+def test_linux_quit_targets_only_the_verified_main_process(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(cda.native, "desktop_pids", lambda: [12, 45])
+    commands = []
+    monkeypatch.setattr(subprocess, "run", lambda command, **kw: commands.append(command))
+    monkeypatch.setattr(cda.native, "linux_main_pid", lambda pids: None)
+    cda.quit_app()
+    assert not commands
+    monkeypatch.setattr(cda.native, "linux_main_pid", lambda pids: pids[1])
+    cda.quit_app()
+    assert commands == [["kill", "-TERM", "45"]]
 
 
 def test_windows_falls_back_to_userprofile(tmp_path, monkeypatch):
@@ -83,9 +133,9 @@ def test_windows_falls_back_to_userprofile(tmp_path, monkeypatch):
 
 def test_other_platforms_are_refused(tmp_path):
     with pytest.raises(RuntimeError):
-        cda.target_paths("linux", tmp_path)
-    assert not cda.can_launch("linux")
-    assert not cda.can_launch("win32")
+        cda.target_paths("freebsd", tmp_path)
+    assert not cda.can_launch("freebsd")
+    assert cda.can_launch("win32")
     assert cda.can_launch("darwin")
 
 
@@ -100,11 +150,10 @@ def test_app_is_found_in_the_user_applications_folder(tmp_path):
 
 
 def _writer(path: Path, text: str) -> None:
-    path.parent.mkdir(parents = True, exist_ok = True)
-    path.write_text(text, encoding = "utf-8")
+    cda.write_file(path, text)
 
 
-def test_profile_has_the_same_keys_as_ollama():
+def test_profile_enables_discovery_without_automatic_actions_or_unrestricted_egress():
     values = cda.profile_values("http://127.0.0.1:5", TOKEN)
     assert values == {
         "inferenceProvider": "gateway",
@@ -114,10 +163,9 @@ def test_profile_has_the_same_keys_as_ollama():
         "deploymentDisplayName": "Unsloth",
         "chatTabEnabled": True,
         "disableDeploymentModeChooser": True,
-        "coworkEgressAllowedHosts": ["*"],
+        "modelDiscoveryEnabled": True,
         "disableEssentialTelemetry": True,
         "disableNonessentialTelemetry": True,
-        "autoModeEnabled": True,
     }
     assert cda.PROFILE_DROPPED == ("inferenceModels",)
 
@@ -155,6 +203,19 @@ def test_switch_then_restore_is_byte_identical(tmp_path):
     assert third.meta.read_text() == user_meta
     assert not third.profile.exists()
     assert not third.desktop_config.exists()
+
+
+def test_windows_profile_restores_original_line_endings(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    targets = cda.target_paths("win32", tmp_path)
+    library = targets.third_party[0].meta
+    original = b'{\r\n  "appliedId": "team",\r\n  "entries": [{"id":"team"}]\r\n}\r\n'
+    library.parent.mkdir(parents = True)
+    library.write_bytes(original)
+    files = cda.snapshot(targets)
+    cda.apply_profile(targets, files, "http://127.0.0.1:4242", TOKEN, cda.write_file)
+    assert cda.restore_profile(json.loads(json.dumps(files)), cda.write_file) == []
+    assert library.read_bytes() == original
 
 
 def test_restore_puts_back_a_pinned_model_list_and_old_values(tmp_path):
@@ -598,7 +659,8 @@ def test_begin_switch_and_switch_back_round_trip(tmp_path, monkeypatch):
         state_file, targets, {"gateway": "http://127.0.0.1:1", "key_id": 3}, {"pid": 1}
     )
     assert cda.read_state(state_file)["key_id"] == 3
-    assert oct(state_file.stat().st_mode & 0o777) == "0o600"
+    if os.name == "posix":
+        assert oct(state_file.stat().st_mode & 0o777) == "0o600"
     backup = targets.normal_configs[0].with_name(cda.CONFIG_NAME + cda.BACKUP_SUFFIX)
     assert backup.read_text() == USER_CONFIG
     cda.switch(state_file, state, targets, "tok")
@@ -607,7 +669,8 @@ def test_begin_switch_and_switch_back_round_trip(tmp_path, monkeypatch):
 
     assert cda.switch_back(cda.read_state(state_file)) == []
     assert targets.normal_configs[0].read_text() == USER_CONFIG
-    assert oct(targets.normal_configs[0].stat().st_mode & 0o777) == "0o640"
+    if os.name == "posix":
+        assert oct(targets.normal_configs[0].stat().st_mode & 0o777) == "0o640"
     assert not backup.exists()
     assert not targets.third_party[0].profile.exists()
 
@@ -701,6 +764,7 @@ def test_no_model_streams_a_turn_that_says_so(following_gateway):
 def test_user_home_ignores_a_redirected_home(monkeypatch, tmp_path):
     import pwd
 
+    monkeypatch.setattr(sys, "platform", "darwin")
     real = Path(pwd.getpwuid(os.getuid()).pw_dir)
     monkeypatch.setenv("HOME", str(tmp_path))
     assert Path.home() == tmp_path
@@ -711,7 +775,8 @@ def test_user_home_ignores_a_redirected_home(monkeypatch, tmp_path):
     assert cda.app_candidates("darwin")[1] == real / "Applications" / "Claude.app"
 
 
-def test_launch_env_keeps_only_what_a_dock_launch_has(tmp_path):
+def test_launch_env_keeps_only_what_a_dock_launch_has(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
     studio_env = {
         "HOME": "/sandbox/home",
         "PATH": "/studio/venv/bin:/usr/bin",
@@ -742,7 +807,14 @@ def test_open_and_quit_do_not_pass_studios_environment(monkeypatch, tmp_path):
         calls.append((args, kwargs))
         return subprocess.CompletedProcess(args, 0, b"", b"")
 
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(cda.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        cda.subprocess, "Popen", lambda command, **kw: calls.append((command, kw)) or Mock()
+    )
+    monkeypatch.setattr(cda.native, "wait_for_launch", lambda *args: {1})
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("VIRTUAL_ENV", "/studio/venv")
     cda.open_app(Path("/Applications/Claude.app"))

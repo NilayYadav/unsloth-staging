@@ -90,7 +90,15 @@ def save_mappings(mappings: dict) -> dict:
 
 def loaded_models() -> list:
     from routes.inference import _openai_model_objects
-    return [entry for entry in _openai_model_objects() or () if isinstance(entry, dict)]
+    return [
+        entry
+        for entry in _openai_model_objects() or ()
+        if isinstance(entry, dict)
+        and entry.get("id")
+        and entry.get("task") is None
+        and not entry.get("connection")
+        and entry.get("loaded") is not False
+    ]
 
 
 def is_loaded(model_id: str) -> bool:
@@ -102,12 +110,8 @@ def is_loaded(model_id: str) -> bool:
 
 def loaded_model() -> Optional[cd.GatewayModel]:
     """The model Claude Desktop is routed to: whatever Studio has loaded right now."""
-    from routes.inference import _openai_model_objects
-
-    for entry in _openai_model_objects() or ():
-        if isinstance(entry, dict) and entry.get("id"):
-            return cd.gateway_model(entry)
-    return None
+    models = loaded_models()
+    return cd.gateway_model(models[0]) if models else None
 
 
 def revoke_key(state: dict) -> bool:
@@ -118,7 +122,9 @@ def revoke_key(state: dict) -> bool:
     if key_id is None:
         return True
     try:
-        username = state.get("username") or (storage.validate_api_key(key) if isinstance(key, str) else None)
+        username = state.get("username") or (
+            storage.validate_api_key(key) if isinstance(key, str) else None
+        )
         if username is None:
             return True  # already revoked or expired
         return bool(storage.revoke_api_key(username, int(key_id)))
@@ -178,7 +184,11 @@ def _open(app: Path) -> None:
     try:
         cd.open_app(app)
     except OSError as exc:
-        raise ClaudeDesktopError(409, "launch_failed", "Claude Desktop failed to start. Check that you can open it manually.") from exc
+        raise ClaudeDesktopError(
+            409,
+            "launch_failed",
+            "Claude Desktop failed to start. Check that you can open it manually.",
+        ) from exc
 
 
 def _switch_back(state: dict, quit_timeout: float, revoke: Callable) -> list:
@@ -295,7 +305,8 @@ def connect(
             raise ClaudeDesktopError(
                 409,
                 "not_installed",
-                "Make sure claude-desktop is on your PATH." if sys.platform == "linux"
+                "Make sure claude-desktop is on your PATH."
+                if sys.platform == "linux"
                 else f"Install Claude Desktop from {cd.DOWNLOAD_URL}.",
             )
         policy = policy_error()
@@ -350,7 +361,12 @@ def connect(
             state = cd.begin(
                 path,
                 targets,
-                {"base": upstream, "username": username, "key_id": key_id, "gateway": gateway.base_url},
+                {
+                    "base": upstream,
+                    "username": username,
+                    "key_id": key_id,
+                    "gateway": gateway.base_url,
+                },
                 cd.owner_record("studio"),
             )
             if running and restart:
@@ -407,9 +423,7 @@ def set_mappings(mappings: dict, restart: Optional[bool]) -> dict:
             return {"status": "pending_restart"}
         cd.quit_app()
         if not cd.wait_for_exit(timeout = QUIT_TIMEOUT):
-            raise ClaudeDesktopError(
-                409, "quit_failed", _quit_hint()
-            )
+            raise ClaudeDesktopError(409, "quit_failed", _quit_hint())
         app = cd.app_path()
         if app is not None:
             _open(app)
@@ -418,7 +432,6 @@ def set_mappings(mappings: dict, restart: Optional[bool]) -> dict:
 
 def disconnect(revoke: Optional[Callable] = None, quit_timeout: float = QUIT_TIMEOUT) -> list:
     """Quit Claude Desktop, put its own profile back and stop the gateway."""
-    global _live
     revoke = revoke or revoke_key
     with _lock:
         live = _live

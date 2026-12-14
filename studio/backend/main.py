@@ -1210,8 +1210,8 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
-    # A Claude Desktop switch left by a Studio (or `unsloth start claude --app`) that crashed is
-    # switched back now. Off the event loop: it may wait for Claude to quit.
+    # Recover only a crashed Studio session. The CLI handles its own journal.
+    # Run off the event loop because recovery may wait for Claude to quit.
     def _recover_claude_desktop() -> None:
         try:
             from core import claude_desktop as _claude_desktop

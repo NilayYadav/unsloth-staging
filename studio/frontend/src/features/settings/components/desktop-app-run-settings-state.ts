@@ -9,7 +9,10 @@
 //                     Model memory → Keep resident.
 
 import type { PerModelConfig } from "@/features/model-picker";
-import type { OpenAIAutoSwitchSettings, OpenAIAutoSwitchUpdate } from "../api/openai-auto-switch";
+import type {
+  OpenAIAutoSwitchSettings,
+  OpenAIAutoSwitchUpdate,
+} from "../api/openai-auto-switch";
 
 /** What GET /api/settings/claude-desktop/model-settings answers (routes/desktop_app_models.py). */
 export type DesktopAppModelSettings = {
@@ -36,7 +39,10 @@ export const AGENT_CONTEXT_MIN = 8_192;
 export const AGENT_CONTEXT_STEP = 1_024;
 
 /** The two settings this panel reads from the per-model record. */
-export type SharedModelFields = Pick<PerModelConfig, "customContextLength" | "speculativeType">;
+export type SharedModelFields = Pick<
+  PerModelConfig,
+  "customContextLength" | "speculativeType"
+>;
 
 /** The model's shared values: this browser's remembered record when there is one (what Run
  *  settings shows), else what the server would apply to a gateway load. */
@@ -103,7 +109,10 @@ export function contextView(
 /** The per-model patch for a slider position. The top is Auto, not a pin of the trained
  *  length: Auto is "full context, as much as the memory guard allows", which is what a pin of
  *  the maximum means to a user and what keeps working when memory frees up. */
-export function contextPatch(value: number | null, trained: number): Partial<PerModelConfig> {
+export function contextPatch(
+  value: number | null,
+  trained: number,
+): Partial<PerModelConfig> {
   if (value == null || value >= trained) {
     return { customContextLength: null };
   }
@@ -124,7 +133,10 @@ export type MtpView = {
   auto: boolean;
 };
 
-export function mtpView(fields: SharedModelFields, info: DesktopAppModelSettings | null): MtpView {
+export function mtpView(
+  fields: SharedModelFields,
+  info: DesktopAppModelSettings | null,
+): MtpView {
   const mode = fields.speculativeType;
   const available = info?.mtp_available ?? null;
   const auto = mode == null || mode === "auto";
@@ -167,7 +179,10 @@ export function keepAliveUpdate(
   if (seconds <= 0) {
     return { enabled: settings?.enabled ?? false, autoUnloadIdleSeconds: 0 };
   }
-  return { enabled: true, autoUnloadIdleSeconds: Math.max(60, Math.round(seconds)) };
+  return {
+    enabled: true,
+    autoUnloadIdleSeconds: Math.max(60, Math.round(seconds)),
+  };
 }
 
 /** A choice list that always contains the current value (one typed in Settings, say 7 min). */
@@ -185,7 +200,9 @@ export function defaultRunSettingsModel(
   models: { id: string; loaded: boolean }[],
   preferred: string[],
 ): string | null {
-  const active = models.find((model) => model.loaded && preferred.includes(model.id));
+  const active = models.find(
+    (model) => model.loaded && preferred.includes(model.id),
+  );
   if (active) {
     return active.id;
   }

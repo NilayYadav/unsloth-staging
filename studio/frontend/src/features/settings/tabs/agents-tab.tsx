@@ -1340,7 +1340,7 @@ export function AgentsTab() {
                 </span>
               </div>
               <Select
-                value={selectedVariant ?? undefined}
+                value={selectedVariant ?? ""}
                 onValueChange={(variant) => {
                   chosenVariant.current = { model: selectedModel, variant };
                   setSelectedVariant(variant);
