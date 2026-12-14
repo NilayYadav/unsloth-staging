@@ -2758,6 +2758,7 @@ fn main() {
 
             initialize_close_to_tray(app.handle());
             browser_adblock::start(app.handle());
+            browser_webview::adblock_probe(app.handle().clone());
             keep_awake::initialize(app.handle());
             #[cfg(target_os = "linux")]
             {

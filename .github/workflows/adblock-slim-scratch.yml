@@ -1,0 +1,97 @@
+name: adblock slim scratch
+on:
+  push:
+    branches: [adblock-slim-ci]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev xvfb dbus-x11 gstreamer1.0-plugins-good
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: studio/src-tauri -> target
+      - name: Frontend build
+        working-directory: studio/frontend
+        shell: bash
+        run: |
+          npm ci --no-fund --no-audit
+          npm run build
+      - name: Rust unit tests
+        working-directory: studio/src-tauri
+        run: cargo test --no-fail-fast
+      - name: Real download through the real proxy
+        working-directory: studio/src-tauri
+        run: cargo test scratch -- --ignored --nocapture
+      - name: Build app
+        working-directory: studio/src-tauri
+        run: cargo build --features tauri/custom-protocol
+      - name: Real app tab and list lifecycle
+        shell: bash
+        run: |
+          set -u
+          case "$RUNNER_OS" in
+            Windows) dir="$LOCALAPPDATA/ai.unsloth.studio"; bin="$PWD/studio/src-tauri/target/debug/unsloth-studio.exe";;
+            macOS) dir="$HOME/Library/Caches/ai.unsloth.studio"; bin="$PWD/studio/src-tauri/target/debug/unsloth-studio";;
+            *) dir="$HOME/.cache/ai.unsloth.studio"; bin="$PWD/studio/src-tauri/target/debug/unsloth-studio";;
+          esac
+          file="$dir/easylist.txt"; out="$PWD/probe.txt"; failed=0
+          stop() {
+            if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //T //IM unsloth-studio.exe > /dev/null 2>&1 || true; else pkill -9 -x unsloth-studio || true; fi
+            sleep 3
+          }
+          launch() { # seconds to wait at most; stops early once the probe file exists
+            rm -f "$out"
+            if [ "$RUNNER_OS" = "Linux" ]; then
+              dbus-run-session -- xvfb-run -a "$bin" > app.log 2>&1 &
+            else
+              "$bin" > app.log 2>&1 &
+            fi
+            for i in $(seq 1 "$1"); do sleep 1; [ -z "${ADBLOCK_PROBE_URL:-}" ] || [ ! -s "$out" ] || break; done
+            sleep 2
+            stop
+          }
+          mtime() { python -c "import os,sys;print(int(os.path.getmtime(sys.argv[1])))" "$file"; }
+          tab() { # name, expected
+            export ADBLOCK_PROBE_URL=https://example.com/ ADBLOCK_PROBE_OUT="$out"
+            launch 150
+            unset ADBLOCK_PROBE_URL ADBLOCK_PROBE_OUT
+            got="$(cat "$out" 2>/dev/null || echo 'no result')"
+            echo "TAB $1: $got"
+            grep PROXYREQ app.log | grep -E "doubleclick|googlesyndication" | sed 's/^.*PROXYREQ/  proxy saw/' | sort | uniq -c | head -6
+            if [ "$got" != "$2" ]; then echo "  EXPECTED: $2"; failed=1; grep -c PROXYREQ app.log || true; tail -15 app.log; fi
+          }
+          rm -f "$file"
+          tab first_launch_no_cache "ads=fail,fail,fail sites=ok,ok,ok"
+          size=$(wc -c < "$file" | tr -d ' '); echo "LIST first start: bytes=$size"
+          [ "$size" -gt 1000000 ] || { echo "list not downloaded"; failed=1; }
+          [ ! -e "$file.part" ] || { echo "partial file left"; failed=1; }
+          first=$(mtime); sleep 2
+          tab cached_launch "ads=fail,fail,fail sites=ok,ok,ok"
+          [ "$(mtime)" = "$first" ] && echo "LIST second start: cache reused" || { echo "fresh cache was refetched"; failed=1; }
+          export ADBLOCK_PROBE_OFF=1
+          tab switched_off "ads=ok,ok,ok sites=ok,ok,ok"
+          unset ADBLOCK_PROBE_OFF
+          python -c "import os,sys,time;t=time.time()-5*86400;os.utime(sys.argv[1],(t,t))" "$file"
+          stale=$(mtime)
+          launch 40
+          [ "$(mtime)" != "$stale" ] && echo "LIST stale cache refreshed" || { echo "stale cache was not refreshed"; failed=1; }
+          exit $failed

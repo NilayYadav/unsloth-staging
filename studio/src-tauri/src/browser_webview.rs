@@ -3856,3 +3856,62 @@ mod tests {
         );
     }
 }
+
+pub(crate) fn adblock_probe(app: tauri::AppHandle) {
+    let (Ok(url), Ok(out)) = (
+        std::env::var("ADBLOCK_PROBE_URL"),
+        std::env::var("ADBLOCK_PROBE_OUT"),
+    ) else {
+        return;
+    };
+    let off = std::env::var("ADBLOCK_PROBE_OFF").is_ok();
+    tauri::async_runtime::spawn(async move {
+        let open = format!(
+            r#"(async () => {{
+  if (window.__adblockProbe) return;
+  if (!(window.__TAURI__ && window.__TAURI__.core)) return;
+  window.__adblockProbe = true;
+  const invoke = window.__TAURI__.core.invoke;
+  if ({off}) {{
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    await invoke('browser_adblock_set', {{ enabled: false }});
+  }}
+  await invoke('browser_view_show', {{ tabId: 'probe', url: {url:?}, bounds: {{ x: 0, y: 0, width: innerWidth, height: innerHeight, viewportWidth: innerWidth }}, parked: false }});
+}})();"#
+        );
+        let read = format!(
+            r#"(() => {{
+  if (!window.__adProbe && location.href.startsWith({url:?}) && document.readyState === 'complete') {{
+    window.__adProbe = 'running';
+    const load = (tag, u) => new Promise((resolve) => {{
+      const el = document.createElement(tag);
+      el.onload = () => resolve('ok');
+      el.onerror = () => resolve('fail');
+      setTimeout(() => resolve('timeout'), 20000);
+      el.src = u + (u.includes('?') ? '&' : '?') + 'probe=' + Date.now();
+      document.head.appendChild(el);
+    }});
+    const ads = ['https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js', 'https://securepubads.g.doubleclick.net/tag/js/gpt.js', 'https://static.doubleclick.net/instream/ad_status.js'];
+    const sites = ['https://github.githubassets.com/favicons/favicon.png', 'https://www.youtube.com/favicon.ico', 'https://www.google.com/favicon.ico'];
+    Promise.all([...ads.map((u) => load('script', u)), ...sites.map((u) => load('img', u))]).then((r) => {{ window.__adProbe = 'ads=' + r.slice(0, 3).join(',') + ' sites=' + r.slice(3).join(','); }});
+  }}
+  return JSON.stringify(window.__adProbe || null);
+}})()"#
+        );
+        for _ in 0..400 {
+            if let Some(main) = app.get_webview(MAIN_WEBVIEW) {
+                let _ = main.eval(open.clone());
+            }
+            if let Some(page) = app.get_webview("unsloth-browser-probe") {
+                if let Ok(serde_json::Value::String(result)) = eval_json(&page, read.clone()).await {
+                    if result != "running" {
+                        let _ = std::fs::write(&out, result);
+                        return;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let _ = std::fs::write(&out, "probe timed out");
+    });
+}

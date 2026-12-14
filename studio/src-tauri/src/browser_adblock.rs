@@ -228,3 +228,48 @@ mod tests {
         assert!(!load("<html>Sign in to this network</html>"));
     }
 }
+
+#[cfg(test)]
+mod scratch {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn connect(proxy: std::net::SocketAddr, target: &str) -> String {
+        let mut stream = tokio::net::TcpStream::connect(proxy).await.unwrap();
+        let request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut buffer = vec![0u8; 256];
+        let read = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        String::from_utf8_lossy(&buffer[..read]).lines().next().unwrap_or("").to_string()
+    }
+
+    #[test]
+    #[ignore]
+    fn real_download_blocks_in_the_real_proxy() {
+        tauri::async_runtime::block_on(async {
+            let proxy = crate::browser_proxy::address().unwrap();
+            let before = connect(proxy, "ad.doubleclick.net:443").await;
+            println!("BEFORE ad.doubleclick.net:443: {before}");
+            assert!(before.contains("200"), "{before}");
+            assert!(load(&fetch().await.unwrap()));
+            for target in ["ad.doubleclick.net:443", "pagead2.googlesyndication.com:443", "ads.pubmatic.com:443"] {
+                let line = connect(proxy, target).await;
+                println!("AFTER {target}: {line}");
+                assert!(line.contains("403"), "{target}: {line}");
+            }
+            for target in ["github.com:443", "huggingface.co:443", "www.youtube.com:443", "accounts.google.com:443", "unsloth.ai:443"] {
+                let line = connect(proxy, target).await;
+                println!("AFTER {target}: {line}");
+                assert!(line.contains("200"), "{target}: {line}");
+            }
+            browser_adblock_set(false);
+            let off = connect(proxy, "ad.doubleclick.net:443").await;
+            browser_adblock_set(true);
+            println!("SWITCHED OFF ad.doubleclick.net:443: {off}");
+            assert!(off.contains("200"), "{off}");
+        });
+    }
+}

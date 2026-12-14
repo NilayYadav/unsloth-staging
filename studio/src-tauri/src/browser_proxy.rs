@@ -923,7 +923,9 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
         let _ = reply(&mut client, "400 Bad Request").await;
         return;
     };
-    if crate::browser_adblock::blocks(&request.host).await {
+    let adblock_hit = crate::browser_adblock::blocks(&request.host).await;
+    log::info!("PROXYREQ host={} blocked={}", request.host, adblock_hit);
+    if adblock_hit {
         let _ = reply(&mut client, "403 Forbidden").await;
         return;
     }
