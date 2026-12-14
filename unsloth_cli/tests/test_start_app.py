@@ -44,7 +44,7 @@ def studio(tmp_path, monkeypatch):
     monkeypatch.delenv("CODEX_HOME", raising = False)
     monkeypatch.delenv("UNSLOTH_API_KEY", raising = False)
     monkeypatch.delenv("UNSLOTH_STUDIO_URL", raising = False)
-    monkeypatch.setattr("unsloth_cli._claude_desktop_policy._managed_keys", set)
+    monkeypatch.setattr("studio.backend.utils.claude_desktop_policy._managed_keys", set)
     for name in ("OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "OPENCLAW_HOME", "OPENCLAW_PROFILE"):
         monkeypatch.delenv(name, raising = False)
     server = {"calls": [], "keys": {CLI_KEY, APP_KEY}, "minted": 0}

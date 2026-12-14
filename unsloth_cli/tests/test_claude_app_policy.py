@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from unsloth_cli import _claude_desktop_policy as policy
+from studio.backend.utils import claude_desktop_policy as policy
 from unsloth_cli.tests.test_start_app import (  # noqa: F401
     CLAUDE_PROFILE,
     CLI_KEY,

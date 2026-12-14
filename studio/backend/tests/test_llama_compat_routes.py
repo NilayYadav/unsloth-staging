@@ -1160,6 +1160,41 @@ def test_management_load_resolves_a_listed_id_through_studios_load(_no_local_ggu
     assert calls == [("load", QWEN, None, None)]
 
 
+def test_management_load_refuses_a_speech_to_text_model_before_llama_server(
+    monkeypatch, tmp_path, _no_local_gguf
+):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_audio_cpp_models import _gguf_bytes, _put, _snapshot
+    from core.inference import audio_cpp_files
+    from core.inference import audio_cpp_models as acm
+
+    asr = "someone/AudioCPP-Voxtral-GGUF"
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(audio_cpp_files, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_spec", lambda family: None)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
+    acm.forget()
+    gguf = _put(
+        _snapshot(tmp_path, asr), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime")
+    )
+    monkeypatch.setattr(
+        _no_local_gguf, "resolve_local_gguf", lambda *a, **k: (str(gguf), "Q8_0", asr)
+    )
+    row = {"id": asr, "object": "model", "loaded": False}
+    mod, calls = _management(catalog = CATALOG + [row])
+    try:
+        with _client(mod) as c:
+            r = c.post("/models/load", json = {"model": asr})
+    finally:
+        acm.forget()
+    assert r.status_code == 400
+    assert "speech-to-text" in r.json()["detail"]
+    assert "/v1/audio/transcriptions" in r.json()["detail"]
+    assert calls == []
+
+
 def test_management_load_keeps_a_colon_in_an_exact_row_id(_no_local_gguf):
     """An NPU row such as "lemonade:qwen" is the id itself, not a repo with a quant pin."""
     row = {"id": "lemonade:qwen", "object": "model", "loaded": True}
@@ -1266,6 +1301,38 @@ def test_management_load_keeps_the_matched_saved_row_key(
         assert c.post("/models/load", json = {"model": QWEN}).status_code == 200
     assert asked == [(SNAPSHOT, QWEN, "UD-Q4_K_XL")]
     assert seen == [(expected, QWEN, "q8_0" if row_key else None)]
+
+
+def test_a_gateway_load_asks_for_the_full_trained_context_unless_one_is_remembered(
+    monkeypatch, _no_local_gguf
+):
+    """Claude/Codex Desktop auto-load through /models/load: no remembered Context Length sends 0, the
+    model's full trained context (fitted only by the memory guard); a remembered one is sent as set."""
+    import utils.openai_auto_switch_settings as overrides
+
+    monkeypatch.setattr(
+        _no_local_gguf,
+        "resolve_local_gguf",
+        lambda requested, **k: ("/models/qwen", "UD-Q4_K_XL", QWEN),
+    )
+    remembered = [{}, {"custom_context_length": 65536}]
+    monkeypatch.setattr(
+        overrides, "resolve_override_for_load", lambda *a, **k: (None, remembered.pop(0))
+    )
+    mod, _ = _management()
+    seen = []
+    double = mod._inference()
+    original = double.load_model_gated
+
+    async def _capture(request, *args, **kwargs):
+        seen.append(request.max_seq_length)
+        return await original(request, *args, **kwargs)
+
+    double.load_model_gated = _capture
+    with _client(mod) as c:
+        assert c.post("/models/load", json = {"model": QWEN}).status_code == 200
+        assert c.post("/models/load", json = {"model": QWEN}).status_code == 200
+    assert seen == [0, 65536]
 
 
 def test_management_unload_maps_the_advertised_alias_to_the_resident(_no_local_gguf):

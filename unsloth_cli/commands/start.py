@@ -94,13 +94,14 @@ _DSH_SAFE_PERMISSION_MODE = "workspace-write"
 _DSH_YOLO_PERMISSION_MODE = "danger-full-access"
 # dsh's pi-ai provider sends max_tokens = contextWindow - its prompt estimate - 4,096 (pi-ai CONTEXT_SAFETY_TOKENS), floored at 1, and dsh's own instructions and tools are about 6,500 tokens: at 8,192 every reply is cut after one token (#14315).
 _DSH_MIN_CONTEXT = 16384
-# First request of a stock install (system prompt + tool schemas) before any user text, measured on Claude Code 2.1 and OpenCode 1.19 / 2.1. MCP servers and project instructions add to it.
+# First request of a stock install (system prompt + tool schemas) before any user text, measured on Claude Code 2.1, OpenCode 1.19 / 2.1 and the Mistral Vibe 3.2 TUI. MCP servers and project instructions add to it.
 _CLAUDE_PROMPT_TOKENS = 16_000
 _CLAUDE_LEAN_TOOLS = ("Bash", "Read", "Edit", "Write")
 # The measured stock project prompt with these tools was about 4,000 tokens.
 _CLAUDE_LEAN_PROMPT_TOKENS = 4_500
 _OPENCODE_PROMPT_TOKENS = 7_500
 _OPENCODE_V2_PROMPT_TOKENS = 5_500
+_VIBE_PROMPT_TOKENS = 11_000
 _PI_PROVIDER = "unsloth"
 _SUBAGENT_NAME = "unsloth"
 _SUBAGENT_DESCRIPTION = (
@@ -6529,11 +6530,14 @@ def _agent_compacts_at(
     if agent == "claude":
         output = min(opencode_output_limit(window), _CLAUDE_COMPACT_OUTPUT_RESERVE)
         return min(window * 9 // 10, window - output - _CLAUDE_COMPACT_BUFFER)
+    if agent == "vibe":
+        return min(window * 9 // 10, window - min(24_000, math.ceil(window / 4)))
     return window - opencode_compaction_reserved(window, opencode_output_limit(window, max_tokens))
 
 
 _CLAUDE_RESUME_ARGS = ({"-c", "--continue", "--fork-session"}, {"-r", "--resume", "--session-id"})
 _OPENCODE_RESUME_ARGS = ({"-c", "--continue", "--fork", "--no-replay"}, {"-s", "--session"})
+_VIBE_RESUME_ARGS = ({"-c", "--continue"}, {"--resume", "--session-id"})
 
 
 def _only_resumes(args: list, resume_args: tuple) -> bool:
@@ -6610,6 +6614,7 @@ def _check_agent_context(
     gguf_variant: Optional[str] = None,
     ctx = None,
     alternative: str = "",
+    connections: bool = True,
 ) -> None:
     window = entry.get("context_length") or entry.get("max_context_length")
     if not window:
@@ -6664,7 +6669,11 @@ def _check_agent_context(
         hint = (
             f"Run unsloth start {agent}{target} --max-seq-length {suggested}{tail} "
             "(a smaller quant if that does not fit in memory"
-            + ("" if loaded else "; for a Connection, a model with a longer context")
+            + (
+                ""
+                if loaded or not connections
+                else "; for a Connection, a model with a longer context"
+            )
             + ")."
         )
     state = "is loaded" if loaded else "would load"
@@ -6990,6 +6999,57 @@ def _carry_hermes_mcp_env(home: Path, servers: dict, sources: tuple) -> list:
     return sorted(found - local)
 
 
+_HERMES_DOCKER_PASTES = "/root/.hermes/pastes"
+_HERMES_VOLUME_TARGET = re.compile(r"^.+:(/[^:]+?)/*(?::[^:]*)?$")
+
+
+def _hermes_mounts_pastes_itself() -> bool:
+    # A second -v onto the same target fails container creation, so defer once Hermes mounts it.
+    executable = shutil.which("hermes")
+    roots = list(Path(executable).resolve().parents)[:3] if executable else []
+    roots.append(_hermes_user_home() / "hermes-agent")
+    for root in roots:
+        try:
+            source = (root / "terminal_backends" / "credential_files.py").read_text(
+                encoding = "utf-8"
+            )
+        except (OSError, ValueError):
+            continue
+        return re.search(r"\(\s*[\"']pastes[\"']\s*,", source) is not None
+    return False
+
+
+def _with_hermes_docker_pastes(config: dict, home: Path) -> None:
+    # Hermes' Docker backend mounts composer-pastes but not the CLI / TUI pastes dir (#23405).
+    terminal = config.get("terminal")
+    if (
+        not isinstance(terminal, dict)
+        or str(terminal.get("backend", "")).strip().lower() != "docker"
+    ):
+        return
+    volumes = terminal.get("docker_volumes")
+    if volumes is None:
+        volumes = []
+    if not isinstance(volumes, list):
+        return
+    pastes = home / "pastes"
+    ours = f"{pastes}:{_HERMES_DOCKER_PASTES}:ro"
+    if _hermes_mounts_pastes_itself():
+        if ours in volumes:
+            terminal["docker_volumes"] = [volume for volume in volumes if volume != ours]
+        return
+    for volume in volumes:
+        match = _HERMES_VOLUME_TARGET.match(volume.strip()) if isinstance(volume, str) else None
+        if match and match.group(1) == _HERMES_DOCKER_PASTES:
+            return
+    try:
+        # Docker would create a missing source root-owned, and Hermes could no longer save pastes.
+        pastes.mkdir(parents = True, exist_ok = True)
+    except OSError:
+        return
+    terminal["docker_volumes"] = [*volumes, ours]
+
+
 def write_hermes_config(
     base: str,
     model: dict,
@@ -7021,6 +7081,7 @@ def write_hermes_config(
             )
             return
     _set_hermes_provider(config, base, model, request_body)
+    _with_hermes_docker_pastes(config, path.parent)
     if keep_mcp_servers:
         _with_user_hermes_mcp_servers(config, path.parent)
     text = yaml.safe_dump(config, sort_keys = False)
@@ -7049,9 +7110,7 @@ def _vibe_env(
         window = int(window)
         entry["max_context_length"] = window
         # Vibe's 200k default is past most local windows; Vibe 3 needs min(24k, window / 4) free.
-        entry["auto_compact_threshold"] = min(
-            int(window * 0.9), window - min(24_000, math.ceil(window / 4))
-        )
+        entry["auto_compact_threshold"] = _agent_compacts_at("vibe", window)
     provider = {
         "name": _VIBE_PROVIDER,
         "api_base": f"{base}/v1",
@@ -8250,29 +8309,11 @@ def _claude_app_root() -> Path:
 
 
 def _claude_app_pids() -> list:
-    if os.name == "nt":
-        # claude.exe is also Claude Code, so match the desktop app's install folders.
-        command = [
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            "Get-Process | Where-Object { $_.ProcessName -eq 'claude' -and "
-            "$_.SessionId -eq (Get-Process -Id $PID).SessionId -and ($_.Path -like "
-            "'*\\AnthropicClaude\\*' -or $_.Path -like '*\\WindowsApps\\Claude_*') } | "
-            "ForEach-Object Id",
-        ]
-    else:
-        name = "Claude" if sys.platform == "darwin" else "claude-desktop"
-        command = ["pgrep", "-u", str(os.getuid()), "-x", name]
+    from studio.backend.utils.claude_desktop_platform import desktop_pids
     try:
-        result = subprocess.run(command, capture_output = True, text = True, timeout = 30)
-    except (OSError, subprocess.SubprocessError):
-        _fail("Couldn't check whether Claude Desktop is open. Check your installation and re-run.")
-    if os.name != "nt" and result.returncode == 1:
-        return []
-    if result.returncode:
-        _fail("Couldn't check whether Claude Desktop is open. Check your installation and re-run.")
-    return [int(pid) for pid in result.stdout.split() if pid.isdigit()]
+        return desktop_pids()
+    except OSError as exc:
+        _fail(str(exc))
 
 
 def _confirm_claude_app_quit() -> None:
@@ -8283,18 +8324,8 @@ def _confirm_claude_app_quit() -> None:
 
 
 def _claude_linux_main_pid(pids: list) -> Optional[int]:
-    # The Electron helpers share the name, and a different installation can
-    # be running. Never send a process-wide or name-wide kill.
-    executable = shutil.which("claude-desktop")
-    if executable:
-        for pid in pids:
-            with contextlib.suppress(OSError, ValueError):
-                args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-                if not any(b"--type=" in arg for arg in args) and os.path.samefile(
-                    os.fsdecode(args[0]), executable
-                ):
-                    return pid
-    return None
+    from studio.backend.utils.claude_desktop_platform import linux_main_pid
+    return linux_main_pid(pids)
 
 
 def _quit_claude_app(ask: bool, launched: Optional[set] = None) -> bool:
@@ -8347,16 +8378,8 @@ def _open_claude_app() -> set:
     elif os.name == "nt":
         local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         squirrel = local / "AnthropicClaude" / "Update.exe"
-        command = (
-            [str(squirrel), "--processStart", "claude.exe"]
-            if squirrel.exists()
-            else [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                'Start-Process "shell:AppsFolder\\$((Get-AppxPackage -Name Claude).PackageFamilyName)!Claude"',
-            ]
-        )
+        from studio.backend.utils.claude_desktop_platform import windows_command
+        command = windows_command(squirrel if squirrel.exists() else None)
     else:
         command = ["claude-desktop"]
     try:
@@ -8369,19 +8392,11 @@ def _open_claude_app() -> set:
         )
     except OSError:
         _fail("Couldn't open Claude Desktop. Check that it is installed and re-run.")
-    # open, PowerShell and Update.exe can succeed without actually starting Desktop.
-    deadline = time.monotonic() + 20
-    seen = set()
-    while time.monotonic() < deadline:
-        if launcher.poll() not in (None, 0):
-            break
-        # A launcher can exit immediately after spawning a short-lived process.
-        pids = set(_claude_app_pids())
-        if seen & pids:
-            return seen & pids
-        seen = pids
-        time.sleep(0.5)
-    _fail("Claude Desktop didn't start. Check that it opens normally and re-run.")
+    from studio.backend.utils.claude_desktop_platform import wait_for_launch
+    try:
+        return wait_for_launch(launcher, _claude_app_pids)
+    except OSError as exc:
+        _fail(str(exc))
 
 
 def _restore_claude_meta(path: Path, text: str, before: Optional[str]) -> str:
@@ -9129,7 +9144,7 @@ def claude(
             f"Re-run with --max-seq-length {_CLAUDE_APP_MIN_CONTEXT}."
         )
     if app:
-        from unsloth_cli._claude_desktop_policy import policy_error
+        from studio.backend.utils.claude_desktop_policy import policy_error
 
         error = policy_error()
         if error:
@@ -10384,6 +10399,26 @@ def vibe(
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     _reject_as_subagent("vibe", ctx.args)
     install_hint = _vibe_install_hint()
+    refuse_small_context = launch and _only_resumes(ctx.args, _VIBE_RESUME_ARGS)
+
+    def check_context(entry, loaded = True):
+        _check_agent_context(
+            "vibe",
+            "Mistral Vibe",
+            entry,
+            _VIBE_PROMPT_TOKENS,
+            loaded = loaded,
+            refuse = refuse_small_context,
+            model = model,
+            gguf_variant = gguf_variant,
+            ctx = ctx,
+            connections = False,
+        )
+
+    if max_seq_length > 0:
+        check_context(
+            {"id": model or "The loaded model", "context_length": max_seq_length}, loaded = False
+        )
     _require_agent_for_launch("vibe", install_hint, launch)
     server_options = ServerOptions(
         enable_tools = enable_tools,
@@ -10409,6 +10444,11 @@ def vibe(
         launch = launch,
         server_options = server_options,
     )
+    try:
+        check_context(entry)
+    except BaseException:
+        _shutdown_auto_served()
+        raise
     command = ["vibe", *_yolo_command_flags("vibe", yolo), *ctx.args]
     # Vibe keeps its own home; the env layer pins provider and model above its config files.
     request_body = server_options.request_body()

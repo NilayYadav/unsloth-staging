@@ -39,7 +39,7 @@ def log(*a):
 
 def result(flow, ok, detail=""):
     assert flow not in RESULTS or RESULTS[flow]["pass"], flow
-    RESULTS[flow] = {"pass": bool(ok), "detail": str(detail)[:2000]}
+    RESULTS[flow] = {"pass": bool(ok)}
     log(("PASS" if ok else "FAIL"), flow, detail if not ok else "")
     (OUT / "results.json").write_text(json.dumps(RESULTS, indent=2))
 
@@ -392,6 +392,64 @@ def inspect_profile(lib,meta,prof):
     result("After launch Unsloth remains selected", current.get("appliedId")==PROFILE)
     result("After launch gateway and alias match", now.get("inferenceGatewayBaseUrl")==GATEWAYS[prof["inferenceGatewayApiKey"]] and now.get("inferenceModels",[{}])[0].get("name")==prof["inferenceModels"][0]["name"])
 
+def api(path="",payload=None,expected=200):
+    from unsloth_cli._inference import _studio_token
+    req=urllib.request.Request(BASE+"/api/settings/claude-desktop"+path,data=json.dumps(payload).encode() if payload is not None else None,headers={"Authorization":"Bearer "+_studio_token(),"Content-Type":"application/json"})
+    try:
+        with urllib.request.urlopen(req,timeout=120) as r:
+            assert r.status==expected,r.status
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code!=expected:
+            log("Error",e.code,e.read()[:180])
+            raise
+        return {}
+
+def studio_test(lib,before):
+    from unsloth_cli.commands.start import _agents_config_root
+    current=api()
+    result("Studio found installed local desktop", all(current[k] for k in ("installed","supported","local")) and bool(current["model"]))
+    state=api("/connect",{"restart":True})
+    status=state['claude']
+    result("Studio launched Claude Desktop", state['status']=='connected' and status['connected'] and status['running'])
+    time.sleep(20)
+    if WIN or MAC: shot("studio-desktop")
+    config=json.loads((lib/"_meta.json").read_text())
+    profile=json.loads((lib/(config["appliedId"]+".json")).read_text())
+    key=profile['inferenceGatewayApiKey']
+    GATEWAYS[key]=profile["inferenceGatewayBaseUrl"]
+    record=_agents_config_root()/"app"/"claude-desktop.json"
+    journal=json.loads(record.read_text())
+    KEY_IDS[key]=journal['key_id']
+    result("Studio recovery omits Studio credential", "key" not in journal and journal['owner']['kind']=='studio')
+    result("Studio profile active with model discovery", bool(claude_pids()) and config['appliedId']=="00000000-0000-4000-8000-00000000051a" and profile.get('modelDiscoveryEnabled') is True and not profile.get("autoModeEnabled") and not profile.get("coworkEgressAllowedHosts"))
+    def call(path,payload=None):
+        req=urllib.request.Request(GATEWAYS[key]+path,headers={"Authorization":"Bearer "+key,"anthropic-version":"2023-06-01","Content-Type":"application/json"},data=json.dumps(payload).encode() if payload else None)
+        with urllib.request.urlopen(req,timeout=140) as r:
+            return json.load(r)
+    models=call("/v1/models")
+    result("Studio gateway advertises model",bool(models['first_id']))
+    reply=call("/v1/messages",{"model":models["first_id"],"max_tokens":12,"messages":[{"role":"user","content":"Reply with OK."}]})
+    result("Studio gateway completed local model request",reply['type']=='message' and bool(reply.get("content")))
+    other=subprocess.run([UNSLOTH,"start","claude","--app"], capture_output=True,text=True,timeout=60,stdin=subprocess.DEVNULL)
+    result("CLI refused during Studio session", other.returncode==1 and "Another" in other.stdout+other.stderr)
+    if WIN:
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            disc=pool.submit(api,"/disconnect",{})
+            class Pending:
+                def wait_for(self,*args): return True
+                def wait(self,n): return bool(concurrent.futures.wait([disc],timeout=n).done)
+            if not Pending().wait(4) and claude_pids():
+                tray_quit(Pending())
+            closed=disc.result()
+    else:
+        closed=api("/disconnect",{})
+    result("Studio disconnected and quit app", not closed["claude"]["connected"] and not claude_pids())
+    result("Studio byte-exact profile restore",snapshot()==before and not record.exists())
+    result("Studio gateway stopped and key revoked",closed_and_revoked(key))
+
+
 def main():
     log("roots", roots())
     # User's own saved gateway profile, so the restore is checked byte for byte.
@@ -435,6 +493,8 @@ def main():
     record = lib.parent / ".unsloth.json"
     result("Recovery file excludes the temporary API key", record.exists() and key not in record.read_text())
     duplicate = subprocess.run([UNSLOTH,"start","claude","--app"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    api("/connect",{},expected=409)
+    result("Studio refused during CLI session",api()["held_by"]=="cli")
     result("Competing CLI refused", duplicate.returncode == 1 and "Another" in duplicate.stdout + duplicate.stderr)
     launched = False
     for _ in range(90):
@@ -580,6 +640,7 @@ end tell
     result("Reopened with original library", bool(claude_pids()) and snapshot()==before)
     shot("claude-reopened-normal")
     quit_claude()
+    studio_test(lib,before)
     log(json.dumps(RESULTS, indent=2))
 
 
