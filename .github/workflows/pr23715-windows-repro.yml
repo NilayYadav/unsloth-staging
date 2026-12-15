@@ -15,9 +15,37 @@ permissions:
 
 jobs:
   repro:
-    name: "Targeted repro"
+    name: "Targeted repro (${{ matrix.part }})"
     runs-on: "windows-latest"
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "header-scan"
+            sel: "tests/test_lookup_table_pricing.py::TestHeaderScan tests/test_lookup_table_pricing.py::test_split_names_keep_the_extension_as_written tests/test_lookup_table_pricing.py::test_a_posix_class_pattern_is_read_as_std_regex_reads_it"
+            kw: ""
+          - part: "listing"
+            sel: "tests/test_lookup_table_pricing.py::TestListing"
+            kw: ""
+          - part: "estimate-pr-new"
+            sel: "tests/test_lookup_table_pricing.py::TestEstimate"
+            kw: "paging_preflight or streams_the_table or carve_out_credit or cgroup_credit or engram_table_for_a_quant or loaded_model_does_not_move"
+          - part: "estimate-preexisting"
+            sel: "tests/test_lookup_table_pricing.py::TestEstimate"
+            kw: "not (paging_preflight or streams_the_table or carve_out_credit or cgroup_credit or engram_table_for_a_quant or loaded_model_does_not_move)"
+          - part: "hub-discovery"
+            sel: "tests/test_lookup_table_pricing.py::TestHubDiscovery"
+            kw: ""
+          - part: "listing-followups"
+            sel: "tests/test_lookup_table_pricing.py::TestListingFollowups"
+            kw: ""
+          - part: "launch-reading"
+            sel: "tests/test_lookup_table_pricing.py::test_a_load_records_the_ram_it_read_for_the_paging_preview"
+            kw: ""
+          - part: "merge-base-whole-file"
+            sel: "tests/test_lookup_table_pricing.py"
+            kw: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -25,12 +53,23 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: "3.12"
+      - name: "Use the merge base source"
+        if: matrix.part == 'merge-base-whole-file'
+        shell: bash
+        run: |
+          git fetch --depth=1 https://github.com/unslothai/unsloth.git cf2eeb3ba3fbe31b26a58e71c43ba931ff8dda15
+          git checkout FETCH_HEAD -- studio/
+          git log -1 --format=%H FETCH_HEAD
       - name: "Install backend test deps"
         shell: bash
         run: |
           python -m pip install -r studio/backend/requirements/studio.txt pytest pytest-asyncio pytest-timeout python-multipart
-      - name: "Lookup table tests, streamed per test"
+      - name: "Run the selection"
         timeout-minutes: 25
         shell: bash
+        env:
+          SEL: ${{ matrix.sel }}
+          KW: ${{ matrix.kw }}
         run: |
-          cd studio/backend && python -u -m pytest tests/test_lookup_table_pricing.py -v -p no:cacheprovider --timeout=120 -o faulthandler_timeout=60 -k 'not llama_cpp_load_progress_live' 2>&1
+          cd studio/backend
+          if [ -n "$KW" ]; then python -u -m pytest $SEL -k "$KW" -q -p no:cacheprovider --timeout=120; else python -u -m pytest $SEL -q -p no:cacheprovider --timeout=120; fi
