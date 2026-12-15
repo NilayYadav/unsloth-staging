@@ -62,6 +62,8 @@ jobs:
           cliclick c:511,638; sleep 4; shot 3
           cliclick c:511,638; sleep 4; shot 4
           cliclick c:511,638; sleep 6; shot 5
+          cliclick c:634,398; sleep 8; shot 6
+          sleep 12; shot 7
           wc -l out/mock.log
       - name: Summary
         if: always()
