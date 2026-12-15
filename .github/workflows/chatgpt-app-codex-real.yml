@@ -6,6 +6,10 @@ jobs:
   mac:
     runs-on: macos-15
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ctx: ["", "--context-length 32768"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,11 +33,13 @@ jobs:
         run: |
           export PATH="$HOME/.local/bin:$PATH"; which unsloth
           mkdir -p out
-          nohup unsloth start codex --app --model unsloth/Qwen3-0.6B-GGUF:Q4_K_M > out/start.log 2>&1 &
+          nohup unsloth start codex --app --model unsloth/Qwen3-0.6B-GGUF:Q4_K_M ${{ matrix.ctx }} > out/start.log 2>&1 &
+          echo $! > out/pid
           for i in $(seq 1 120); do grep -q "The Codex app is on" out/start.log && break; sleep 5; done
           cat out/start.log
           echo "== config.toml"; sed 's/sk-unsloth-[A-Za-z0-9_-]*/sk-unsloth-REDACTED/' ~/.codex/config.toml
-          sha256sum ~/.codex/config.toml 2>/dev/null || shasum -a 256 ~/.codex/config.toml
+          python -c "import json;m=json.load(open('$HOME/.codex/unsloth-model-catalog.json'))['models'][0];print('catalog context_window', m.get('context_window'), m.get('max_context_window'))"
+          curl -s http://127.0.0.1:8888/api/inference/status | head -c 1500; echo
       - name: Drive the ChatGPT app GUI
         run: |
           shot(){ screencapture -x "out/step_$1.png"; }
@@ -49,11 +55,12 @@ jobs:
       - name: Stop and check the app was switched back
         if: always()
         run: |
-          pkill -INT -f "unsloth start codex" || true
+          kill -TERM $(cat out/pid) || true
           sleep 15
           tail -20 out/start.log
           echo "== config.toml after exit"; cat ~/.codex/config.toml 2>/dev/null || echo "(no config.toml - removed, was created by --app)"
-          ls -la ~/.codex
+          cp /var/folders/*/*/T/unsloth-start-server-*.log out/ 2>/dev/null || find /var/folders -name 'unsloth-start-server-*.log' -exec cp {} out/ \; 2>/dev/null || true
+          grep -iE "n_ctx|context|prompt tokens|exceed|n_prompt|slot|error" out/unsloth-start-server-*.log | tail -40 || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: out, path: out }
+        with: { name: "out-${{ strategy.job-index }}", path: out }
