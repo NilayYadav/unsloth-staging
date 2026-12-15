@@ -37,9 +37,9 @@ jobs:
           ls -la ~/.codex
       - name: "A: bundled codex exec"
         run: |
-          cd "$RUNNER_TEMP" && timeout 120 "$CODEX" exec --skip-git-repo-check "Reply with PONG" 2>&1 | tee $GITHUB_WORKSPACE/out/exec.txt || true
+          cd "$RUNNER_TEMP" && perl -e "alarm 120; exec @ARGV" "$CODEX" exec --skip-git-repo-check "Reply with PONG" 2>&1 | tee $GITHUB_WORKSPACE/out/exec.txt || true
       - name: "B: bundled app-server (the backend the GUI talks to)"
-        run: timeout 200 python .cgtest/appserver.py "$CODEX" 2>&1 | tee out/appserver.txt || true
+        run: python .cgtest/appserver.py "$CODEX" 2>&1 | tee out/appserver.txt || true
       - name: "C: launch the GUI via open -b com.openai.codex"
         run: |
           : > out/mock_before_gui.txt; wc -l out/mock.log > out/mock_before_gui.txt
@@ -51,6 +51,18 @@ jobs:
           for pid in $(pgrep -f 'app-server'); do echo "== $pid"; ps -p $pid -o command= ; ps eww -p $pid | tr ' ' '\n' | grep -E '^CODEX_HOME=|^HOME=' ; done | tee out/gui_appserver.txt
           ls -la ~/Library/Logs 2>/dev/null | grep -iE 'codex|chatgpt|openai' || true
           find ~/Library/Logs ~/Library/Application\ Support -maxdepth 3 -iname '*codex*' 2>/dev/null | head -20
+      - name: "D: drive the GUI"
+        run: |
+          brew install -q cliclick >/dev/null 2>&1 || true
+          shot(){ screencapture -x "out/step_$1.png"; }
+          osascript -e 'tell application "System Events" to keystroke return' 2>&1 | head -2 || true
+          cliclick c:571,321 || true
+          sleep 2; shot 1
+          cliclick c:185,383; sleep 1; cliclick c:511,638; sleep 4; shot 2
+          cliclick c:511,638; sleep 4; shot 3
+          cliclick c:511,638; sleep 4; shot 4
+          cliclick c:511,638; sleep 6; shot 5
+          wc -l out/mock.log
       - name: Summary
         if: always()
         run: |
