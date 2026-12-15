@@ -1,0 +1,62 @@
+name: chatgpt-app-codex-test
+on:
+  push:
+    branches: [chatgpt-app-codex-test]
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Upstream unsloth main
+        run: |
+          git clone -q --depth 1 https://github.com/unslothai/unsloth.git up
+          git -C up log -1 --format='upstream main %H %cd'
+          pip -q install typer click rich requests
+      - name: Install current ChatGPT desktop app
+        run: |
+          curl -sSL -o app.dmg https://persistent.oaistatic.com/codex-app-prod/Codex.dmg
+          ls -la app.dmg
+          hdiutil attach -nobrowse -quiet app.dmg -mountpoint /Volumes/cg
+          ls /Volumes/cg
+          APP=$(ls -d /Volumes/cg/*.app | head -1); echo "APP=$APP"
+          cp -R "$APP" /Applications/
+          NAME=$(basename "$APP"); echo "NAME=$NAME" >> $GITHUB_ENV
+          for k in CFBundleName CFBundleDisplayName CFBundleIdentifier CFBundleShortVersionString CFBundleVersion; do echo "$k: $(/usr/libexec/PlistBuddy -c "Print :$k" "/Applications/$NAME/Contents/Info.plist" 2>&1)"; done
+          find "/Applications/$NAME" -type f -name 'codex*' -perm -u+x | head
+          CODEX=$(find "/Applications/$NAME" -type f -name codex -perm -u+x | head -1); echo "CODEX=$CODEX" >> $GITHUB_ENV
+          "$CODEX" --version || true
+      - name: Write config exactly as unsloth start codex --app does
+        run: |
+          mkdir -p out
+          python .cgtest/mock.py 8899 out/mock.log &
+          sleep 2
+          python .cgtest/writecfg.py up http://127.0.0.1:8899 | tee out/config.txt
+          ls -la ~/.codex
+      - name: "A: bundled codex exec"
+        run: |
+          cd "$RUNNER_TEMP" && timeout 120 "$CODEX" exec --skip-git-repo-check "Reply with PONG" 2>&1 | tee $GITHUB_WORKSPACE/out/exec.txt || true
+      - name: "B: bundled app-server (the backend the GUI talks to)"
+        run: timeout 200 python .cgtest/appserver.py "$CODEX" 2>&1 | tee out/appserver.txt || true
+      - name: "C: launch the GUI via open -b com.openai.codex"
+        run: |
+          : > out/mock_before_gui.txt; wc -l out/mock.log > out/mock_before_gui.txt
+          open -b com.openai.codex && echo opened || echo open-failed
+          sleep 45
+          ps axww -o pid,command | grep -iE 'codex|chatgpt' | grep -v grep | tee out/gui_ps.txt
+          screencapture -x out/gui.png || true
+          wc -l out/mock.log
+          for pid in $(pgrep -f 'app-server'); do echo "== $pid"; ps -p $pid -o command= ; ps eww -p $pid | tr ' ' '\n' | grep -E '^CODEX_HOME=|^HOME=' ; done | tee out/gui_appserver.txt
+          ls -la ~/Library/Logs 2>/dev/null | grep -iE 'codex|chatgpt|openai' || true
+          find ~/Library/Logs ~/Library/Application\ Support -maxdepth 3 -iname '*codex*' 2>/dev/null | head -20
+      - name: Summary
+        if: always()
+        run: |
+          echo "== mock requests"; cat out/mock.log || true
+          echo "== exec PONG?"; grep -c PONG-FROM-UNSLOTH out/exec.txt || true
+          grep -E 'MODEL_LIST|AGENT_TEXT_SEEN' out/appserver.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: out, path: out }
