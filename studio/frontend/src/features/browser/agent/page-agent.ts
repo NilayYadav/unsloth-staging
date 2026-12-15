@@ -384,6 +384,7 @@ export function installPageAgent(): PageAgent {
   };
 
   const BLOCK = /^(block|flex|grid|table|list-item|table-row|table-cell|flow-root)/;
+  const CELL_ROLES = new Set(["cell", "gridcell", "columnheader", "rowheader"]);
 
   // A view snapshot of a block taller than the screen starts at its first line on screen, so scrolling moves on.
   const onScreenPart = (node: Text, keepsLines: boolean): string => {
@@ -430,8 +431,44 @@ export function installPageAgent(): PageAgent {
       spaceEnd = /\s$/.test(text);
     };
     let inPre = 0;
+    let row: string[] | null = null;
+    let cell: string[] | null = null;
+    // Cells a rowspan carries down, per row group; a spanned cell repeats in every column it covers.
+    type Carry = { col: number; rows: number; text: string };
+    const carries = new Map<Element, Carry[]>();
+    let carried: Carry[] = [];
+    let fresh: Carry[] = [];
+    let span = { cols: 1, rows: 1 };
+    // Carried text alone does not make an off-screen row worth reading.
+    let rowShown = false;
+    const age = (pending: Carry[]) => pending.map((c) => ({ ...c, rows: c.rows - 1 })).filter((c) => c.rows > 0);
+    // A row read line by line or hidden (but laid out) still uses up a row of each rowspan over it.
+    const skipRow = (el: Element) => {
+      const group = el.parentElement;
+      const pending = group && carries.get(group);
+      if (pending) carries.set(group, age(pending));
+    };
+    const fillCarried = () => {
+      for (let hit = carried.find((c) => c.col === row?.length); row && hit; hit = carried.find((c) => c.col === row?.length))
+        row.push(hit.text);
+    };
+    const addCell = (text: string) => {
+      if (!row) return;
+      fillCarried();
+      const col = row.length;
+      if (text) rowShown = true;
+      for (let i = 0; i < span.cols; i++) {
+        row.push(text);
+        if (span.rows > 1) fresh.push({ col: col + i, rows: span.rows - 1, text });
+      }
+    };
     const push = (line: string) => {
       if (cut) return;
+      if (cell || row) {
+        if (!cell) rowShown = true;
+        (cell ?? row)?.push(line);
+        return;
+      }
       if (used + line.length + 1 > budget) {
         cut = true;
         return;
@@ -443,13 +480,13 @@ export function installPageAgent(): PageAgent {
       const code = bufferCode;
       const text = bufferKeepsLines ? buffer.replace(/[^\S\n]+$/gm, "").replace(/^\n+|\s+$/g, "") : clean(buffer, Infinity);
       // A lone symbol is an icon or a bullet; a lone digit or letter is a count or a grade.
-      if (text && bufferShown && (text.length > 1 || /[\p{L}\p{N}]/u.test(text))) {
+      if (text && bufferShown && (row || text.length > 1 || /[\p{L}\p{N}]/u.test(text))) {
         // Fence longer than any backtick run inside (CommonMark), cut inside it so the more-below note stays out.
         let longest = 2;
         if (code) for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
         const fence = code ? "`".repeat(longest + 1) : "";
         const room = budget - used - 1 - (code ? 2 * fence.length + 2 : 0);
-        const fits = text.length <= room || room <= 1;
+        const fits = Boolean(row) || text.length <= room || room <= 1;
         const body = fits ? text : `${text.slice(0, room - 1)}…`;
         push(code ? `${fence}\n${body}\n${fence}` : body);
         if (!fits) cut = true;
@@ -462,12 +499,38 @@ export function installPageAgent(): PageAgent {
       bufferChars = 0;
       spaceEnd = true;
     };
+    const endRow = (group?: Element | null) => {
+      flush();
+      if (cell) addCell(cell.join(" "));
+      fillCarried();
+      while (row && carried.some((c) => c.col > (row?.length ?? 0))) {
+        row.push("");
+        fillCarried();
+      }
+      if (group) carries.set(group, [...age(carried), ...fresh]);
+      const cells = row;
+      const shown = rowShown;
+      row = cell = null;
+      carried = fresh = [];
+      rowShown = false;
+      if (!cells || !shown) return;
+      const line = cells.map((text) => (text ? ` ${text.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|")} ` : " ")).join("|").trim();
+      const room = budget - used - 1;
+      if (line.length <= room) push(line);
+      else {
+        if (room > 1) push(`${line.slice(0, room - 1)}…`);
+        cut = true;
+      }
+    };
     const walk = (el: Element) => {
       if (cut) return;
       const tag = el.tagName.toLowerCase();
       if (SKIP.has(tag)) return;
       const style = getComputedStyle(el);
-      if (hidden(el, style)) return;
+      if (hidden(el, style)) {
+        if (!row && style.display !== "none" && (el.tagName === "TR" || el.getAttribute("role")?.trim().split(/\s+/)[0] === "row")) skipRow(el);
+        return;
+      }
       const rect = el.getBoundingClientRect();
       const shown = wholePage || onScreen(rect);
       const role = roleOf(el);
@@ -509,6 +572,28 @@ export function installPageAgent(): PageAgent {
       const codeLine = block && inPre > 0;
       // Code lines share one buffer, so each keeps the per-block rule: a line off screen or with no size stays out.
       if (codeLine && !(shown && sized(rect))) return;
+      const ariaRole = el.getAttribute("role")?.trim().split(/\s+/)[0] ?? "";
+      // A row holding a table or a code block is layout, read line by line.
+      const opensRow =
+        !row &&
+        (tag === "tr" || ariaRole === "row") &&
+        !el.querySelector("table, pre, [role=table], [role=grid], [role=treegrid], [role=row]");
+      const opensCell = Boolean(row) && !cell && (tag === "td" || tag === "th" || CELL_ROLES.has(ariaRole));
+      if (opensRow) {
+        flush();
+        row = [];
+        carried = (el.parentElement && carries.get(el.parentElement)) ?? [];
+        fresh = [];
+      } else if (!row && (tag === "tr" || ariaRole === "row")) skipRow(el);
+      else if (opensCell) {
+        flush();
+        cell = [];
+        const native = tag === "td" || tag === "th";
+        const cols = native ? (el as HTMLTableCellElement).colSpan : Number(el.getAttribute("aria-colspan"));
+        const rows = native ? (el as HTMLTableCellElement).rowSpan : Number(el.getAttribute("aria-rowspan"));
+        // rowspan=0 runs to the end of the row group.
+        span = { cols: Math.min(Math.max(cols, 1) || 1, 1000), rows: rows === 0 && native ? 65534 : Math.max(rows, 1) || 1 };
+      }
       if (block && !codeLine) flush();
       if (codeLine && lineOpen) add("\n");
       if (tag === "pre") {
@@ -546,9 +631,15 @@ export function installPageAgent(): PageAgent {
         if (lineOpen) add("\n");
         bufferKeepsLines = true;
       } else if (block) flush();
+      if (opensCell && cell) {
+        flush();
+        const text = cell.join(" ");
+        cell = null;
+        addCell(text);
+      } else if (opensRow) endRow(el.parentElement);
     };
     walk(root);
-    flush();
+    endRow();
     if (overflow) cut = true;
     return { text: lines.join("\n"), links, cut };
   };
