@@ -1,0 +1,59 @@
+name: chatgpt-app-codex-real
+on:
+  push:
+    branches: [chatgpt-app-codex-real]
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: git log -1 --format='code under test %H %cd'
+      - name: Install Unsloth from this checkout
+        uses: ./.github/actions/install-unsloth-local
+        with:
+          gh-token: ${{ secrets.GITHUB_TOKEN }}
+          hf-token: ${{ secrets.HF_TOKEN }}
+      - name: Install current ChatGPT desktop app
+        run: |
+          curl -sSL -o app.dmg https://persistent.oaistatic.com/codex-app-prod/Codex.dmg
+          hdiutil attach -nobrowse -quiet app.dmg -mountpoint /Volumes/cg
+          cp -R /Volumes/cg/ChatGPT.app /Applications/
+          for k in CFBundleName CFBundleIdentifier CFBundleShortVersionString; do echo "$k: $(/usr/libexec/PlistBuddy -c "Print :$k" /Applications/ChatGPT.app/Contents/Info.plist)"; done
+          brew install -q cliclick >/dev/null 2>&1 || true
+      - name: Run unsloth start codex --app (real Studio, real model)
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"; which unsloth
+          mkdir -p out
+          nohup unsloth start codex --app --model unsloth/Qwen3-0.6B-GGUF:Q4_K_M > out/start.log 2>&1 &
+          for i in $(seq 1 120); do grep -q "The Codex app is on" out/start.log && break; sleep 5; done
+          cat out/start.log
+          echo "== config.toml"; sed 's/sk-unsloth-[A-Za-z0-9_-]*/sk-unsloth-REDACTED/' ~/.codex/config.toml
+          sha256sum ~/.codex/config.toml 2>/dev/null || shasum -a 256 ~/.codex/config.toml
+      - name: Drive the ChatGPT app GUI
+        run: |
+          shot(){ screencapture -x "out/step_$1.png"; }
+          sleep 20; shot 0
+          cliclick c:185,383; sleep 1; cliclick c:511,638; sleep 4
+          cliclick c:511,638; sleep 4; shot 1
+          cliclick c:634,398; sleep 15; shot 2
+          cliclick c:640,619; sleep 1
+          cliclick t:"What is 2+2? Answer with just the number."; sleep 1; shot 3
+          cliclick kp:return
+          sleep 60; shot 4
+          sleep 60; shot 5
+      - name: Stop and check the app was switched back
+        if: always()
+        run: |
+          pkill -INT -f "unsloth start codex" || true
+          sleep 15
+          tail -20 out/start.log
+          echo "== config.toml after exit"; cat ~/.codex/config.toml 2>/dev/null || echo "(no config.toml - removed, was created by --app)"
+          ls -la ~/.codex
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: out, path: out }
