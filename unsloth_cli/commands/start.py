@@ -33,6 +33,7 @@ import click
 import typer
 from typer.core import TyperCommand
 
+from studio.backend.utils import claude_desktop as _claude_desktop
 from studio.backend.utils.coding_agents import (
     deepseek_harness_executables_on_path,
     is_deepseek_harness_executable,
@@ -552,6 +553,16 @@ _CODEX_APP_OPTION = typer.Option(
         "Switch the Codex desktop app to Unsloth instead of starting the CLI, open it, and "
         "switch it back when this command exits or Unsloth stops (the app only offers one "
         "provider's models at a time)."
+    ),
+)
+_CLAUDE_APP_OPTION = typer.Option(
+    False,
+    "--app",
+    rich_help_panel = _PANEL_SESSION,
+    help = (
+        "Switch the Claude Desktop app to Unsloth instead of starting Claude Code, open it, "
+        "and switch it back when this command exits or Unsloth stops. Needs a model loaded "
+        "with at least 65,536 tokens of context."
     ),
 )
 
@@ -5748,6 +5759,32 @@ def _pick_model_for_idle_server(
     )
 
 
+def _resident_meets_floor(
+    base: str, key: str, model: str, variant: Optional[str], floor: int
+) -> bool:
+    allow_casefold = is_loopback_url(base)
+    wanted = {model} | _public_model_ids(model)
+    if not any(
+        m.get("loaded") is not False
+        and int(m.get("context_length") or 0) >= floor
+        and any(_model_id_matches(m.get("id"), w, allow_casefold = allow_casefold) for w in wanted)
+        for m in _loaded_models(base, key)
+    ):
+        return False
+    status = _inference_status(base, key, model)
+    # The listing shows a path by its basename only, and an API key sees it redacted to ref:,
+    # which can't confirm it is this file: keep the floor then.
+    if _is_model_path(model):
+        wanted_path = os.path.abspath(os.path.expanduser(model))
+        if not any(
+            os.path.abspath(os.path.expanduser(str(status.get(field)))) == wanted_path
+            for field in ("model_identifier", "gguf_path", "model_path")
+            if status.get(field) and not str(status.get(field)).startswith("ref:")
+        ):
+            return False
+    return not variant or _resident_serves_variant(status, variant)
+
+
 def _connect(
     api_key: Optional[str],
     model: Optional[str],
@@ -5759,8 +5796,17 @@ def _connect(
     preload_check = None,
     connections: bool = False,
     gguf_only: bool = False,
+    context_floor: int = 0,
 ) -> tuple:
     _refuse_npu_model(model)
+    # A floor only loads or enlarges: a resident already this large is attached as it is.
+    context_floor = 0 if load.max_seq_length else context_floor
+
+    def floored(load: LoadOptions) -> LoadOptions:
+        return load._replace(max_seq_length = context_floor) if context_floor else load
+
+    if model:
+        load = floored(load)
     if model and is_loopback_url(os.environ.get("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888")):
         from unsloth_cli._model_catalog import ollama_load_target
         model = ollama_load_target(model)
@@ -5768,7 +5814,7 @@ def _connect(
     if model is None:
         picked = _pick_model_to_auto_start(serve, launch, gguf_only, load)
         if picked is not None:
-            model, load = picked
+            model, load = picked[0], floored(picked[1])
             local_model_picked = True
     requested = model
     explicit_connection = bool(model) and model.startswith(_CONNECTION_MODEL_PREFIX)
@@ -5825,7 +5871,7 @@ def _connect(
         if model is None and server is None:
             picked = _pick_model_for_idle_server(base, key, gguf_only, load)
             if picked is not None:
-                model, load = picked
+                model, load = picked[0], floored(picked[1])
                 requested = model
                 local_model_picked = True
         connection = (
@@ -5866,6 +5912,12 @@ def _connect(
                     err = True,
                 )
             return base, key, connection
+        if (
+            context_floor
+            and server is None
+            and _resident_meets_floor(base, key, model, load.gguf_variant, context_floor)
+        ):
+            load = load._replace(max_seq_length = 0)
         # A server we just started has exactly the requested model loaded, so resolve to whatever it is serving instead of re-matching the raw --model string. Only an attach can still trigger an evicting load, so _resolve_model gets the pre-load check and runs it only when that load is imminent.
         entry = _resolve_model(
             base,
@@ -8120,7 +8172,7 @@ def _hold_codex_app(base: str) -> None:
         raise KeyboardInterrupt
 
     previous = {}
-    for name in ("SIGTERM", "SIGHUP"):
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
         if hasattr(signal, name):
             previous[getattr(signal, name)] = signal.signal(getattr(signal, name), stop)
     try:
@@ -8182,6 +8234,142 @@ def _codex_app_session(base: str, explicit_key: Optional[str], entry: dict) -> N
                 typer.echo("Switched the Codex app back; restart it if a window is still open.")
                 for note in notes:
                     typer.echo(note)
+        finally:
+            signal.signal(signal.SIGINT, previous_sigint)
+
+
+def _quit_claude_desktop(ask: bool) -> bool:
+    try:
+        if ask and _claude_desktop.pids() and sys.stdin.isatty():
+            if not typer.confirm("Claude Desktop is open. Quit it to continue?", default = True):
+                _fail("Left Claude Desktop as is.")
+        return _claude_desktop.quit_app()
+    except (OSError, subprocess.SubprocessError) as exc:
+        _fail(str(exc))
+
+
+def _served_identity(base: str, key: str, model_id: str) -> tuple:
+    status = _inference_status(base, key, model_id)
+    return tuple(
+        status.get(field) for field in ("active_model", "model_identifier", "gguf_variant")
+    )
+
+
+def _desktop_would_use(base: str, key: str, model_id: str) -> bool:
+    mine = _served_identity(base, key, model_id)
+    routed = _served_identity(base, key, _claude_desktop.MODEL_NAME)
+    if any(mine) and any(routed):
+        return mine == routed
+    # An inference-only key can't read status; the main model is listed first.
+    listed = [m for m in _loaded_models(base, key) if m.get("loaded") is not False]
+    return bool(listed) and listed[0].get("id") == model_id
+
+
+def _refuse_a_live_desktop_owner() -> dict:
+    record = _claude_desktop.state()
+    if _codex_app_owner_alive(record.get("owner")):
+        _fail(
+            "Claude Desktop is already on Unsloth for another `unsloth start claude --app` "
+            f"(PID {record['owner']['pid']}). Stop that one first."
+        )
+    return record
+
+
+def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry: dict) -> None:
+    window = int(entry.get("context_length") or entry.get("max_context_length") or 0)
+    if entry.get("connection") or window < _claude_desktop.MIN_CONTEXT:
+        _fail(
+            f"Claude Desktop needs a local model loaded with at least {_claude_desktop.MIN_CONTEXT:,} "
+            f"tokens of context; {entry['id']} has {window:,}. Pick a model that supports it and "
+            f"pass --max-seq-length {_claude_desktop.MIN_CONTEXT}."
+        )
+    # Desktop always sends MODEL_NAME, which Studio routes to its main model, not a kept one.
+    if not _desktop_would_use(base, key, entry["id"]):
+        _fail(
+            f"Claude Desktop can only use the main model loaded in Unsloth, and {entry['id']} is "
+            "kept next to it. Unload the other models in Unsloth, then re-run."
+        )
+    if not is_loopback_url(base) and not explicit_key:
+        _fail(
+            f"{base} isn't on this machine. --app saves the key in Claude Desktop's profile, so "
+            "pass the key for that server with --api-key."
+        )
+    record = _refuse_a_live_desktop_owner()
+    key, key_id = explicit_key, None
+    if key is None:
+        token = _studio_token() if verify_studio_identity(base) else None
+        if token is None:
+            _fail(
+                "Couldn't create an API key for Claude Desktop automatically. Create one in "
+                "Unsloth → Settings → API and pass it with --api-key."
+            )
+        answer = _http_json(
+            "POST",
+            f"{base}/api/auth/api-keys",
+            token,
+            {"name": _claude_desktop.KEY_NAME, "access": "inference"},
+            error = "Couldn't create an API key",
+        )
+        key, key_id = answer["key"], answer["api_key"]["id"]
+    try:
+        if not _quit_claude_desktop(ask = True):
+            _fail("Claude Desktop didn't quit. Quit it and re-run.")
+        if record.get("key_id") is not None:
+            _revoke_app_key(record.get("base", ""), record["key_id"])
+        _claude_desktop.connect(base, key, entry["id"], key_id = key_id, owner = _codex_app_owner())
+    except BaseException as exc:
+        # connect() records this command as the owner before touching the profiles.
+        try:
+            if (_claude_desktop.state().get("owner") or {}).get("pid") == os.getpid():
+                with contextlib.suppress(OSError):
+                    _claude_desktop.disconnect()
+        finally:
+            if key_id is not None:
+                _revoke_app_key(base, key_id)
+        _shutdown_auto_served()
+        if isinstance(exc, OSError):
+            _fail(f"Couldn't switch Claude Desktop: {exc}")
+        raise
+    try:
+        with contextlib.suppress(OSError):
+            _claude_desktop.open_app()
+        typer.echo(
+            f"Claude Desktop is on {entry['id']} from Unsloth at {base} until this command exits "
+            "(Ctrl+C). If this command is killed instead, run it again or use Disconnect in "
+            "Unsloth → Settings → Agents to switch the app back."
+        )
+        _hold_codex_app(base)
+    finally:
+        # A second Ctrl+C must not cut the switch back short.
+        previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            # Studio's Agents tab may have disconnected or taken the app over meanwhile.
+            owned = lambda: (_claude_desktop.state().get("owner") or {}).get("pid") == os.getpid()
+            held, closed = owned(), False
+            if held:
+                with contextlib.suppress(SystemExit, typer.Exit):
+                    closed = _quit_claude_desktop(ask = False) and owned()
+            if closed:
+                try:
+                    _claude_desktop.disconnect()
+                finally:
+                    revoked = key_id is None or _revoke_app_key(base, key_id)
+            _shutdown_auto_served()
+            with contextlib.suppress(OSError):
+                if held and not closed:
+                    typer.echo(
+                        "Claude Desktop is still open, so it was left on Unsloth. Quit it, then "
+                        "run this command again or use Disconnect in Unsloth → Settings → Agents."
+                    )
+                elif closed:
+                    typer.echo(
+                        "Switched Claude Desktop back; open it again to use your usual Claude."
+                    )
+                    if not revoked:
+                        typer.echo(
+                            "Couldn't reach Unsloth to revoke the app's key; delete 'Claude Desktop' "
+                            "in Unsloth → Settings → API."
+                        )
         finally:
             signal.signal(signal.SIGINT, previous_sigint)
 
@@ -8651,10 +8839,30 @@ def claude(
     lean: bool = _LEAN_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     auto_route: bool = _AUTO_ROUTE_OPTION,
+    app: bool = _CLAUDE_APP_OPTION,
 ):
     """Point Claude Code at the running Unsloth server and start it."""
     # Route a leading `org/name` positional to --model; forward the rest to the agent.
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
+    _check_app_flags(app, ctx.args, as_subagent or auto_route)
+    if app:
+        if not launch or yolo or lean:
+            _fail("--app cannot be combined with --no-launch, --yolo or --lean.")
+        if not _claude_desktop.installed():
+            _fail(
+                "Claude Desktop wasn't found on this computer. Install it from "
+                "https://claude.ai/download and re-run."
+            )
+        error = _claude_desktop.policy_error()
+        if error:
+            _fail(error)
+        # Before the load, which would change the model the running session's app is on.
+        _refuse_a_live_desktop_owner()
+        if 0 < max_seq_length < _claude_desktop.MIN_CONTEXT:
+            _fail(
+                f"Claude Desktop needs at least {_claude_desktop.MIN_CONTEXT:,} tokens of context; "
+                f"pass --max-seq-length {_claude_desktop.MIN_CONTEXT} or more."
+            )
     # The route gate is a hook the Windows claude cannot run from WSL, so its own tools would stay on.
     if auto_route and _wsl_windows_executable(["claude"]):
         _fail("--auto-route needs claude installed inside WSL, not the Windows claude.")
@@ -8725,7 +8933,7 @@ def claude(
         )
 
     context_check = None
-    if max_seq_length > 0 and not as_subagent:
+    if max_seq_length > 0 and not as_subagent and not app:
         # Before the load, which would evict the resident model only for this to refuse.
         context_check = _early_context_check(
             model,
@@ -8735,7 +8943,7 @@ def claude(
                 loaded = False,
             ),
         )
-    _require_agent_for_launch("claude", install_hint, launch)
+    _require_agent_for_launch("claude", install_hint, launch and not app)
     server_options = ServerOptions(
         enable_tools = enable_tools,
         tool_call_healing = tool_call_healing,
@@ -8748,7 +8956,7 @@ def claude(
         min_p = min_p,
         repetition_penalty = repetition_penalty,
         presence_penalty = presence_penalty,
-        carried = _ALL_REQUEST_FIELDS,
+        carried = frozenset() if app else _ALL_REQUEST_FIELDS,
     )
     base, key, entry = _connect(
         api_key,
@@ -8764,16 +8972,20 @@ def claude(
         server_options = server_options,
         connections = True,
         gguf_only = True,
+        context_floor = _claude_desktop.MIN_CONTEXT if app else 0,
     )
     # Before the launch owns the server, so a rejection tears it down, not atexit.
     try:
         if not entry.get("connection"):
             _require_gguf_for_agent(_CLAUDE_GGUF_AGENT, base, key, entry["id"])
-        if not as_subagent:
+        if not as_subagent and not app:
             check_context(entry)
     except BaseException:
         _shutdown_auto_served()
         raise
+    if app:
+        # An auto-started server rejects a key meant for another one; _connect then minted its own.
+        return _claude_app_session(base, key, api_key if key == api_key else None, entry)
     model_id = entry["id"]
     if as_subagent:
         subagent_id = (
