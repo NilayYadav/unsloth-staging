@@ -1873,6 +1873,190 @@ def test_codex_reimport_after_generated_images_keeps_studio_edits(codex_home, pa
     assert run_import(codex.SOURCE).messages == 1
 
 
+def _shell(
+    command,
+    output,
+    code = 0,
+    ts = "2026-09-22T12:00:00Z",
+):
+    text = (
+        f"<user_shell_command>\n<command>\n{command}\n</command>\n<result>\nExit code: {code}\n"
+        f"Duration: 0.0100 seconds\nOutput:\n{output}\n</result>\n</user_shell_command>"
+    )
+    return x_line(
+        "response_item",
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
+        ts = ts,
+    )
+
+
+def _shell_rollout(home, variant):
+    prompt = x_line("event_msg", {"type": "user_message", "message": "Check the repo"})
+    if variant == "pasted":
+        prompt = _pasted("Check the repo")
+    elif variant == "paginated":
+        prompt = [_completed("UserMessage", "Check the repo", ts = "2026-09-22T12:00:00Z")]
+    body = [
+        *(prompt if isinstance(prompt, list) else [prompt]),
+        x_line(
+            "event_msg", {"type": "agent_message", "message": "Ready"}, ts = "2026-09-22T12:00:01Z"
+        ),
+        _shell("git status --short", "M app.py\n", ts = "2026-09-22T12:00:02Z"),
+        _shell("ls /missing", "ls: /missing: No such file\n", 2, ts = "2026-09-22T12:00:03Z"),
+        x_line(
+            "event_msg",
+            {"type": "user_message", "message": "What changed?"},
+            ts = "2026-09-22T12:00:04Z",
+        ),
+        x_line(
+            "event_msg", {"type": "agent_message", "message": "app.py"}, ts = "2026-09-22T12:00:05Z"
+        ),
+    ]
+    meta = {} if variant == "legacy" else {"history_mode": "paginated"}
+    return _rollout(home, sid = "bang", body = body, **meta)
+
+
+_SHELL_TURNS = [
+    "Check the repo",
+    "Ready",
+    "!git status --short\n\nM app.py",
+    "!ls /missing\n\nls: /missing: No such file\n\nCommand exited with code 2",
+    "What changed?",
+    "app.py",
+]
+
+
+@pytest.mark.parametrize("variant", ["legacy", "paginated", "pasted"])
+def test_codex_keeps_shell_commands_the_user_ran(codex_home, variant):
+    _shell_rollout(codex_home, variant)
+
+    assert run_import(codex.SOURCE).messages == 6
+    assert _texts("bang") == _SHELL_TURNS
+    assert [m["role"] for m in _messages(codex.SOURCE, "bang")][2:4] == ["user", "user"]
+    thread = studio_db.get_chat_thread(thread_id_for(codex.SOURCE, "bang"))
+    assert thread["title"] == "Check the repo"
+
+
+def test_codex_a_session_of_only_shell_commands_imports(codex_home):
+    _rollout(codex_home, sid = "only", body = [_shell("echo hi", "hi\n")])
+    summary = run_import(codex.SOURCE)
+
+    assert (summary.new_chats, summary.messages) == (1, 1)
+    assert _texts("only") == ["!echo hi\n\nhi"]
+
+
+@pytest.mark.parametrize("variant", ["legacy", "paginated", "pasted"])
+def test_codex_reimport_brings_shell_commands_an_older_import_missed(codex_home, tmp_path, variant):
+    path = _shell_rollout(codex_home, variant)
+
+    def old_reader(path, thread_id, session_id):
+        bare = tmp_path / "old" / path.name
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if "<user_shell_command>" in json.dumps(record):
+                record["type"] = "skipped"
+        _write(bare, records)
+        return codex.read_transcript(bare, thread_id, session_id)
+
+    assert run_import(dataclasses.replace(codex.SOURCE, read_transcript = old_reader)).messages == 4
+    tid = thread_id_for(codex.SOURCE, "bang")
+    reply = next(m for m in _messages(codex.SOURCE, "bang") if m["content"][-1]["text"] == "app.py")
+    edited = [{"type": "text", "text": "app.py, edited in Studio"}]
+    studio_db.sync_chat_messages(tid, [{**reply, "content": edited}], prune_missing = False)
+
+    assert run_import(codex.SOURCE).messages == 3
+    assert _texts("bang") == [*_SHELL_TURNS[:-1], "app.py, edited in Studio"]
+    rows = {m["id"]: m for m in _messages(codex.SOURCE, "bang")}
+    asked = next(m for m in rows.values() if m["content"][-1]["text"] == "What changed?")
+    assert rows[asked["parentId"]]["content"][-1]["text"] == _SHELL_TURNS[3]
+    assert run_import(codex.SOURCE).messages == 0
+
+    _append(path, [_completed("UserMessage", "One more", ts = "2026-09-22T12:00:06Z")])
+    assert run_import(codex.SOURCE).messages == 1
+
+
+def _shell_reader(tmp_path, *skip):
+    def read(path, thread_id, session_id):
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if any(mark in json.dumps(record) for mark in ("<user_shell_command>", *skip)):
+                record["type"] = "skipped"
+        return codex.read_transcript(
+            _write(tmp_path / "old" / path.name, records), thread_id, session_id
+        )
+
+    return read
+
+
+@pytest.mark.parametrize(
+    "skip", [("input_image", "image_generation_call"), ("image_generation_call",)]
+)
+def test_codex_shell_backfill_after_an_image_reader(codex_home, tmp_path, skip):
+    body = [
+        _completed("UserMessage", "Hello"),
+        _completed("AgentMessage", "Hi"),
+        *_pasted(""),
+        x_line("response_item", {"type": "image_generation_call", "id": "ig", "result": PNG}),
+        _completed("AgentMessage", "Blue"),
+        _shell("echo hi", "hi\n"),
+        _completed("UserMessage", "And now?"),
+    ]
+    body = [{**r, "timestamp": f"2026-11-13T16:20:0{i}Z"} for i, r in enumerate(body)]
+    _rollout(codex_home, sid = "img", history_mode = "paginated", body = body)
+    run_import(dataclasses.replace(codex.SOURCE, read_transcript = _shell_reader(tmp_path, *skip)))
+
+    run_import(codex.SOURCE)
+    assert [m["content"][-1].get("text") for m in _messages(codex.SOURCE, "img")] == [
+        "Hello",
+        "Hi",
+        None,
+        None,
+        "Blue",
+        "!echo hi\n\nhi",
+        "And now?",
+    ]
+    assert run_import(codex.SOURCE).messages == 0
+
+
+def test_codex_shell_backfill_after_the_reader_before_completed_items(codex_home):
+    path = _paginated_rollout(codex_home, old = True)
+    assert run_import(codex.SOURCE).messages == 1
+    _paginated_rollout(codex_home)
+    _append(path, [{**_shell("echo hi", "hi\n", ts = "2026-11-13T16:20:00Z"), "ordinal": 38}])
+
+    run_import(codex.SOURCE)
+    assert _turns(_PAGINATED_SID) == [*_PAGINATED_TURNS, ("user", "!echo hi\n\nhi")]
+    assert run_import(codex.SOURCE).messages == 0
+
+
+def test_codex_revert_before_a_shell_command_leaves_a_deleted_turn_deleted(codex_home):
+    body = [
+        _completed("UserMessage", "Hello"),
+        _completed("AgentMessage", "Hi"),
+        _shell("echo hi", "hi\n"),
+    ]
+    _rollout(codex_home, sid = "img", history_mode = "paginated", body = body)
+    run_import(codex.SOURCE)
+    tid = thread_id_for(codex.SOURCE, "img")
+    kept = [m for m in _messages(codex.SOURCE, "img") if m["content"][-1].get("text") != "Hi"]
+    studio_db.sync_chat_messages(tid, kept, prune_missing = True)
+
+    meta = {
+        "id": "img",
+        "cwd": "/Users/me/app",
+        "history_mode": "paginated",
+        "history_base": {"thread_id": "img", "end_ordinal_exclusive": 5},
+    }
+    tail = [x_line("session_meta", meta), _completed("UserMessage", "Try again")]
+    name = "rollout-2026-09-22T12-00-01-img_r2.jsonl"
+    _write(
+        codex_home / "sessions" / "2026" / "09" / "22" / name,
+        [{**r, "ordinal": 5 + i} for i, r in enumerate(tail)],
+    )
+    assert run_import(codex.SOURCE).messages == 1
+    assert "Hi" not in _texts("img")
+
+
 def _image_revert(
     home,
     cut,
