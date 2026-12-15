@@ -194,6 +194,8 @@ export function installPageAgent(): PageAgent {
     style.visibility === "collapse" ||
     (style.opacity === "0" && !toggle(el));
   const sized = (rect: DOMRect) => rect.width > 1 && rect.height > 1;
+  const unrendered = (el: Element, style: CSSStyleDeclaration): boolean =>
+    hidden(el, style) || style.contentVisibility === "hidden";
   const onScreen = (rect: DOMRect) =>
     rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
 
@@ -221,7 +223,8 @@ export function installPageAgent(): PageAgent {
   };
 
   // A control's words, minus what the page hides inside it: hidden text must not name a button.
-  const visibleText = (root: Element): string => {
+  // screenReader keeps 1px sr-only text, which is how icon buttons are named.
+  const visibleText = (root: Element, screenReader = false): string => {
     const words: string[] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -229,9 +232,9 @@ export function installPageAgent(): PageAgent {
       let shown = !node.parentElement || Number.parseFloat(getComputedStyle(node.parentElement).fontSize) >= 2;
       for (let el = node.parentElement; el && shown; el = el === root ? null : el.parentElement) {
         const style = getComputedStyle(el);
-        if (hidden(el, style)) shown = false;
+        if (unrendered(el, style) || (screenReader && el.getAttribute("aria-hidden") === "true")) shown = false;
         // display: contents draws no box of its own.
-        else if (el !== root && style.display !== "contents" && !sized(el.getBoundingClientRect())) shown = false;
+        else if (!screenReader && el !== root && style.display !== "contents" && !sized(el.getBoundingClientRect())) shown = false;
       }
       if (shown) words.push(node.nodeValue ?? "");
     }
@@ -275,11 +278,18 @@ export function installPageAgent(): PageAgent {
     // An icon link: its picture's alt, or a title on it or inside it (an upvote arrow).
     const img = el.querySelector("img[alt]");
     const titled = el.querySelector("[title], [aria-label]");
+    const spoken = (node: Element | null) => (node ? visibleText(node, true).trim() : "");
+    const spokenLabel = (label: Element | null): string => {
+      for (let up = label?.parentElement; up; up = up.parentElement) if (unrendered(up, getComputedStyle(up))) return "";
+      return spoken(label);
+    };
     return clean(
       img?.getAttribute("alt") ||
         el.getAttribute("title") ||
         titled?.getAttribute("aria-label") ||
-        titled?.getAttribute("title"),
+        titled?.getAttribute("title") ||
+        (labelledBy ?? "").split(/\s+/).map((id) => spokenLabel(document.getElementById(id))).join(" ").trim() ||
+        spoken(el),
       max,
     );
   };
