@@ -7,9 +7,11 @@ runs are children too and are skipped."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import stat
 import sqlite3
 import sys
 from pathlib import Path
@@ -24,9 +26,11 @@ from core.external_import import (
     linear_transcript,
     project_root,
     read_only_db,
+    stable_id,
     table_names,
     tool_call,
 )
+from utils.device_sync_settings import MAX_BACKGROUND_IMAGE_BYTES, sniff_image_type
 
 _CONTENT_JSON_PREFIX = "\x00json:"
 _RESET_END_REASONS = (
@@ -45,6 +49,9 @@ _MEMORY_CONTEXT = re.compile(
     r"|</?\s*memory-context\s*>",
     re.IGNORECASE,
 )
+# Hermes stores a natively sent image only as this note plus a "[screenshot]" line.
+_ATTACHED = re.compile(r"^\[Image attached at: (.+)\]$", re.MULTILINE)
+_SCREENSHOT = re.compile(r"\n\[screenshot\]\s*$")
 
 
 def _locate() -> Path:
@@ -231,7 +238,36 @@ def _text(content) -> str:
     return "\n\n".join(texts)
 
 
-def _parts(role: str, content) -> list[dict]:
+def _read_image(path: str) -> Optional[bytes]:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return None
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(MAX_BACKGROUND_IMAGE_BYTES + 1)
+    except OSError:
+        return None
+    return data if len(data) <= MAX_BACKGROUND_IMAGE_BYTES else None
+
+
+def _attached(text: str) -> tuple[list[dict], str]:
+    images = []
+    for note in reversed(list(_ATTACHED.finditer(text))):
+        data = _read_image(note[1])
+        if data and (mime := sniff_image_type(data)):
+            image = f"data:{mime};base64,{base64.b64encode(data).decode()}"
+            images.insert(0, {"type": "image", "image": image})
+            text = text[: note.start()] + text[note.end() :]
+    for _ in images:
+        text = _SCREENSHOT.sub("", text)
+    return images, text
+
+
+def _parts(role: str, content) -> tuple[list[dict], list[dict]]:
     content = _decode(content)
     parts = []
     for part in content if isinstance(content, list) else []:
@@ -242,9 +278,13 @@ def _parts(role: str, content) -> list[dict]:
     text = _text(content)
     if role == "user":
         text = _MEMORY_CONTEXT.sub("", text)
+    older = parts + ([{"type": "text", "text": t}] if (t := clean_text(text)) else [])
+    if role == "user":
+        images, text = _attached(text)
+        parts += images
     if text := clean_text(text):
         parts.append({"type": "text", "text": text})
-    return parts
+    return parts, older
 
 
 def _calls(raw, message_id: str) -> list[dict]:
@@ -297,6 +337,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             ).fetchone()
     turns = []
     calls: dict[str, dict] = {}
+    superseded: dict[str, list[dict]] = {}
     seen: set = set()
     for row in rows:
         # Compaction copies the kept tail into the next generation: show each message once.
@@ -315,7 +356,9 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             continue
         if row["role"] not in ("user", "assistant"):
             continue
-        parts = _parts(row["role"], row["content"])
+        parts, older = _parts(row["role"], row["content"])
+        if row["role"] == "user" and _ATTACHED.search(_text(_decode(row["content"]))):
+            superseded[stable_id("hermes", session_id, str(row["id"]), length = 16)] = older
         if row["role"] == "assistant":
             new = _calls(row["tool_calls"], str(row["id"]))
             calls.update((c["toolCallId"], c) for c in new)
@@ -349,6 +392,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_ms = started,
         updated_ms = updated,
     )
+    transcript.superseded = superseded
     if undone is not None and undone[0] is not None:
         # Several undos may land between imports: re-base before the earliest.
         transcript.revision = f"undo{undone[0]}"

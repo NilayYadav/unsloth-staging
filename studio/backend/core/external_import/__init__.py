@@ -75,6 +75,8 @@ class Transcript:
     earlier: dict[str, list[int]] = field(default_factory = dict)
     # Mutable histories (another Unsloth) lose messages; the mark then holds the newest createdAt.
     by_time: bool = False
+    # {message id: what an older reader stored}; a row still holding it is upgraded, rest are final.
+    superseded: dict[str, list[dict]] = field(default_factory = dict)
 
 
 @dataclass(frozen = True)
@@ -504,6 +506,31 @@ def _late_tool_results(transcript: Transcript, stored_rows: list[dict]) -> list[
     return patched
 
 
+def _superseded_rows(transcript: Transcript, stored_rows: list[dict]) -> list[dict]:
+    stored = {m["id"]: m for m in stored_rows}
+    return [
+        {**stored[message["id"]], "content": message["content"]}
+        for message in transcript.messages
+        if message["id"] in stored
+        and stored[message["id"]]["content"] == transcript.superseded.get(message["id"])
+        and stored[message["id"]]["content"] != message["content"]
+    ]
+
+
+def _keep_final_rows(
+    transcript: Transcript, pending: list[dict], stored_rows: list[dict]
+) -> list[dict]:
+    stored = {m["id"]: m for m in stored_rows}
+    return [
+        {**message, "content": stored[message["id"]]["content"]}
+        if message["id"] in transcript.superseded
+        and message["id"] in stored
+        and stored[message["id"]]["content"] != transcript.superseded[message["id"]]
+        else message
+        for message in pending
+    ]
+
+
 def _mark_write_is_noop(
     stored: Optional[tuple[int, str]], mark: studio_db.ExternalImportMark
 ) -> bool:
@@ -555,7 +582,11 @@ def _import_session(
     stored_mark = studio_db.get_external_import_mark(source.key, session_id) if existing else None
     pending = _pending_messages(transcript, bool(existing), stored, stored_mark)
     if existing:
-        pending = _late_tool_results(transcript, stored) + pending
+        pending = (
+            _superseded_rows(transcript, stored)
+            + _late_tool_results(transcript, stored)
+            + _keep_final_rows(transcript, pending, stored)
+        )
     mark = studio_db.ExternalImportMark(
         source = source.key,
         session_id = session_id,
