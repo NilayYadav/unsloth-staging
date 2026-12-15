@@ -1,5 +1,62 @@
 # MCP in Unsloth Studio
 
+## Connectors
+
+Open **Settings → Connectors** to add a catalog service such as GitHub or Linear, or
+**Custom connector** for any remote MCP endpoint. Use **Manage MCP servers** in chat for
+local commands, multiple HTTP headers and JSON import.
+
+A connected service is on in every chat with MCP enabled; a project's explicit server
+selection still applies. Turning a service off in the composer's **MCP** menu blocks the
+whole server, including tools it adds later, in every chat that uses it.
+
+Open a connector to choose its tools. A disabled tool is unavailable to the model and to
+embedded MCP apps. **Select none** and **Select all** cover the current list, including
+app-only tools and, when available, the resource reader. Restrictions on temporarily
+missing tools are kept.
+
+For a custom connector with one saved header, choosing **None** removes the header on
+save. To keep a routing header while changing authentication, use **Manage MCP servers**.
+
+Checking a connection lists capabilities without running a tool. GitHub uses a
+fine-grained personal access token. **Replace token** checks the new token before updating
+the server, keeping its project references and tool settings.
+
+### Sign in
+
+**Sign in** opens the provider in a new window, which returns to
+`/api/mcp/servers/oauth/callback` at the Studio address you opened. If the provider needs
+an OAuth client, register the exact redirect URL Studio shows; a new Studio address may
+need another redirect URL. Wait for Studio to exchange the code and list the tools.
+
+Each connector's web sign-in is stored separately on the backend, even when two servers
+share a URL. Cancelling an account switch keeps the previous sign-in. A migrated legacy
+login's old credentials are removed once the last legacy server at that URL has switched
+or been removed. If the provider revokes access, choose **Sign in** again. Web sign-ins
+saved by earlier development builds may need a new sign-in.
+
+### Google Workspace
+
+The six services share one Google OAuth client, with a separate grant per service.
+
+1. In **Settings → Connectors → Google Workspace**, use the Google Cloud links to create
+   a project and enable the Workspace APIs and their MCP endpoints.
+2. Configure the OAuth consent screen and audience. For an app in testing, add your
+   Google account as a test user.
+3. Create a **Web application** client. Paste Studio's redirect URL under **Authorized
+   redirect URIs** and select **Use this client for an AI-powered agent**.
+4. Enter the client ID and secret in Studio, then choose **Connect** for each service and
+   review the requested permissions.
+
+Studio requests Gmail read and draft access, read-only Drive and Calendar access, and
+editing access for Sheets, Docs and Slides, plus offline access so the backend can refresh
+tokens without a browser.
+
+**Change → Save** replaces the shared client and signs out every service using it; sign in
+to each again. Operators can set both `UNSLOTH_GOOGLE_MCP_CLIENT_ID` and
+`UNSLOTH_GOOGLE_MCP_CLIENT_SECRET` on the backend to provide a client for all users. These
+credentials apply only to the catalog's Google endpoints.
+
 ## Connect Blender MCP
 
 Blender MCP is **disabled by default**. Unsloth Studio downloads a pinned, checksum-verified
