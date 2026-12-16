@@ -30,6 +30,7 @@ import {
   sliderLevels,
   sliderValue,
 } from "./picker-model";
+import { guardReasoningChange } from "@/features/chat/lib/reasoning-prefix-guard";
 
 export interface ComposerReasoning {
   disabled: boolean;
@@ -236,17 +237,19 @@ export function useComposerReasoning(
     });
   };
 
+  const guard: typeof guardReasoningChange = (change, apply) =>
+    pane ? apply() : guardReasoningChange(change, apply);
   const setValue = (next: string) => {
     if (next === OFF_LEVEL) {
-      turnOff();
+      guard({ enabled: false }, turnOff);
       return;
     }
-    turnOn(next as ReasoningEffort);
+    const effort = next as ReasoningEffort;
+    guard({ enabled: true, effort }, () => turnOn(effort));
   };
   const setEnabled = (next: boolean) => {
     if (lockedOn) return;
-    if (next) turnOn();
-    else turnOff();
+    guard({ enabled: next }, next ? () => turnOn() : turnOff);
   };
   const supportsFast =
     !pane &&
@@ -258,10 +261,12 @@ export function useComposerReasoning(
   };
   const setPreserve = (next: boolean) => {
     if (next && externalSelection === null) {
-      applyQwenThinkingParams(true, () => {
-        setPreserveThinking(true);
-        setReasoningEnabled(true);
-      });
+      guard({ enabled: true }, () =>
+        applyQwenThinkingParams(true, () => {
+          setPreserveThinking(true);
+          setReasoningEnabled(true);
+        }),
+      );
     } else {
       setPreserveThinking(next);
     }
