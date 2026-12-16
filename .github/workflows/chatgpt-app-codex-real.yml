@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ctx: ["", "--context-length 32768"]
+        ctx: ["--context-length 32768", "--context-length 40960"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -50,7 +50,7 @@ jobs:
           cliclick c:640,619; sleep 1
           cliclick t:"What is 2+2? Answer with just the number."; sleep 1; shot 3
           cliclick kp:return; sleep 3
-          cliclick c:975,671; sleep 2; shot 4
+          shot 4
           for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do sleep 40; shot "w$i"; done
       - name: Stop and check the app was switched back
         if: always()
@@ -64,6 +64,11 @@ jobs:
           find ~ /var/folders -name '*.log' -newer out/pid 2>/dev/null | grep -iE 'llama|unsloth|studio' | head -20
           for f in $(find ~ /var/folders -name '*.log' -newer out/pid 2>/dev/null | grep -iE 'llama|unsloth|studio'); do cp "$f" out/ ; done
           grep -hiE "n_prompt_tokens|prompt_tokens|task.n_tokens|exceeds|exceed_context|n_ctx_slot|prompt eval time" out/*.log | cut -c1-300 | tail -30 || true
+      - name: Session token counts
+        if: always()
+        run: |
+          mkdir -p out/sessions; cp -R ~/.codex/sessions out/sessions/ 2>/dev/null || true
+          grep -rhoE '"(input_tokens|output_tokens|total_tokens|model_context_window)":[0-9]+' ~/.codex/sessions | sort | uniq -c | tail -20 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "out-${{ strategy.job-index }}", path: out }
