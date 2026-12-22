@@ -55,6 +55,7 @@ if WIN:
                 x, y, w, _ = s.pos(); u.SetWindowPos(h, wintypes.HWND(-1), min(10, sw - w), 10, 0, 0, 0x41); print("INFO placed", s.pos(), "screen", sw, u.GetSystemMetrics(1))
             u.SetForegroundWindow(h)
         def minimized(s): return bool(u.IsIconic(s.hwnd()))
+        def esc(s): u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0)
         def move(s, x, y): u.SetCursorPos(int(x), int(y))
         def down(s): u.mouse_event(2, 0, 0, 0, 0)
         def up(s): u.mouse_event(4, 0, 0, 0, 0)
@@ -102,6 +103,7 @@ else:
             return [int(g[k]) for k in ("X", "Y", "WIDTH", "HEIGHT")]
         def front(s): s.x("windowmap", s.wid()); s.x("windowactivate", "--sync", s.wid())
         def minimized(s): return "Iconic" in subprocess.run(["xprop", "-id", s.wid(), "WM_STATE"], capture_output=True, text=True).stdout
+        def esc(s): s.x("key", "Escape")
         def move(s, x, y): s.x("mousemove", int(x), int(y))
         def down(s): s.x("mousedown", 1)
         def up(s): s.x("mouseup", 1)
@@ -141,8 +143,10 @@ def main():
             except TimeoutError: pass
         wait(lambda: settings(d), 1); time.sleep(.5)
     def closed():
-        for _ in range(3): d.js("[...document.querySelectorAll('[role=dialog][data-state=open]')].pop()?.querySelector('[data-slot=dialog-close], [aria-label=Close]')?.click()"); time.sleep(.5)
-        wait(lambda: d.js(OPEN + ".length === 0"), 5)
+        for _ in range(5):
+            if d.js(OPEN + ".length === 0"): return
+            d.esc(); time.sleep(.7)
+        wait(lambda: d.js(OPEN + ".length === 0"), 3)
     def case(name, fn):
         row = {"case": name}
         try: row.update(fn())
