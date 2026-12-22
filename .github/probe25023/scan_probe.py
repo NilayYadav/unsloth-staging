@@ -17,6 +17,8 @@ def emit(kind, **data):
 
 
 class Studio:
+    api_only = True
+
     def __init__(self, arm, repo, home, port, env=None):
         self.arm, self.repo, self.home, self.port, self.extra = arm, repo, home, port, env or {}
         self.base = f"http://127.0.0.1:{port}"
@@ -31,7 +33,7 @@ class Studio:
         self.log = open(self.logpath, "ab")
         backend = os.path.join(self.repo, "studio", "backend")
         self.proc = subprocess.Popen(
-            [sys.executable, "run.py", "--host", "127.0.0.1", "--port", str(self.port), "--api-only"],
+            [sys.executable, "run.py", "--host", "127.0.0.1", "--port", str(self.port), *(["--api-only"] if self.api_only else [])],
             cwd=backend, env=env, stdout=self.log, stderr=subprocess.STDOUT)
         for _ in range(240):
             try:
