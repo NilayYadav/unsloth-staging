@@ -45,10 +45,15 @@ if WIN:
                 n = ctypes.create_unicode_buffer(200); u.GetWindowTextW(h, n, 200)
                 if u.IsWindowVisible(h) and n.value == "Unsloth": r.append(h)
                 return True
-            u.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(cb), 0); return r[0]
+            u.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(cb), 0); return r[0] if r else None
         def pos(s):
             q = wintypes.RECT(); u.GetWindowRect(s.hwnd(), ctypes.byref(q)); return [q.left, q.top, q.right - q.left, q.bottom - q.top]
-        def front(s): u.ShowWindow(s.hwnd(), 9); u.SetForegroundWindow(s.hwnd())
+        def front(s):
+            h = wait(s.hwnd, 90); u.ShowWindow(h, 9)
+            if not getattr(s, "placed", 0):
+                time.sleep(3); s.placed = 1; sw = u.GetSystemMetrics(0); u.SetWindowPos(h, wintypes.HWND(-1), 10, 10, min(1000, sw - 20), 680, 0x40); time.sleep(1)
+                x, y, w, _ = s.pos(); u.SetWindowPos(h, wintypes.HWND(-1), min(10, sw - w), 10, 0, 0, 0x41); print("INFO placed", s.pos(), "screen", sw, u.GetSystemMetrics(1))
+            u.SetForegroundWindow(h)
         def minimized(s): return bool(u.IsIconic(s.hwnd()))
         def move(s, x, y): u.SetCursorPos(int(x), int(y))
         def down(s): u.mouse_event(2, 0, 0, 0, 0)
