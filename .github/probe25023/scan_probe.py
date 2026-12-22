@@ -26,14 +26,15 @@ class Studio:
         self.password = None
 
     def start(self):
-        env = dict(os.environ, UNSLOTH_STUDIO_HOME=self.home, PYTHONPATH=self.repo, PYTHONUTF8="1",
+        env = dict(os.environ, UNSLOTH_STUDIO_HOME=self.home, PYTHONUTF8="1",
+                   PYTHONPATH=os.pathsep.join(filter(None, [self.repo, os.environ.get("PROBE_PYTHONPATH")])),
                    PYTHONUNBUFFERED="1", UNSLOTH_SKIP_AUTOSTART="1", **self.extra)
         os.makedirs(self.home, exist_ok=True)
         self.logpath = self.home.rstrip("/\\") + f"-{self.arm}.log"
         self.log = open(self.logpath, "ab")
         backend = os.path.join(self.repo, "studio", "backend")
         self.proc = subprocess.Popen(
-            [sys.executable, "run.py", "--host", "127.0.0.1", "--port", str(self.port), *(["--api-only"] if self.api_only else [])],
+            [os.environ.get("STUDIO_PY", sys.executable), "run.py", "--host", "127.0.0.1", "--port", str(self.port), *(["--api-only"] if self.api_only else [])],
             cwd=backend, env=env, stdout=self.log, stderr=subprocess.STDOUT)
         for _ in range(240):
             try:

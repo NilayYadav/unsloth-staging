@@ -1,0 +1,34 @@
+diff -ru a/studio/backend/core/rag/folder_sync.py b/studio/backend/core/rag/folder_sync.py
+--- a/studio/backend/core/rag/folder_sync.py	2026-12-22 21:55:42.078320026 +0000
++++ b/studio/backend/core/rag/folder_sync.py	2026-12-22 21:55:42.136319577 +0000
+@@ -1196,6 +1196,8 @@
+     excluded = set() if excluded is None else excluded
+     found: dict[str, dict] = {}
+     mount_points = _mount_points()
++    # Linked before its location was denied: skipping its subfolders would delete them from the index.
++    root_denied = is_denied_system_path(os.path.realpath(root))
+     root_identities = frozenset({identity}) if identity[1] not in (None, 0) else frozenset()
+     pending = [(root, frozenset({_path_key(root)}), root_identities, 0, (), None)]
+     # Collect past the cap so the kept set is the sorted first FOLDER_MAX_FILES, stable across scans.
+@@ -1230,7 +1232,7 @@
+                     if (
+                         not _is_within(root, resolved)
+                         or contains_sensitive_path_component(os.path.relpath(resolved, root))
+-                        or is_denied_system_path(resolved)
++                        or (not root_denied and is_denied_system_path(resolved))
+                     ):
+                         continue
+                     resolved_key = _path_key(resolved)
+diff -ru a/studio/backend/storage/studio_db.py b/studio/backend/storage/studio_db.py
+--- a/studio/backend/storage/studio_db.py	2026-12-22 21:55:42.099319864 +0000
++++ b/studio/backend/storage/studio_db.py	2026-12-22 21:55:42.138319561 +0000
+@@ -2521,7 +2521,8 @@
+         raise ValueError("Path is outside this account's workspace")
+ 
+     denied = _denied_prefix(normalized)
+-    if denied is not None:
++    # A folder added before its location was denied can still change its sub-folders setting.
++    if denied is not None and all(row["path"] != normalized for row in list_scan_folders()):
+         raise ValueError(f"Path under {denied} is not allowed")
+ 
+     # Last, so a denied path is never opened; os.access misses macOS TCC and Windows ACLs.

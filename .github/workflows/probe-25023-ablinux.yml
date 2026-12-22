@@ -1,0 +1,61 @@
+name: "probe-25023 ablinux"
+
+on:
+  push:
+    branches:
+      - "pr-25023-probe-ci"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: "Targeted repro"
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: "Fetch merge base and PR head"
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          for pair in base:425d11beab38668ddd5c1e82f0a35c620c6b4ea4 head:1e4d3c9ea5e9a009f73fe31b5ff338220f60237f; do
+            dir="$HOME/arms/${pair%%:*}"; sha="${pair##*:}"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 https://github.com/unslothai/unsloth.git "$sha"
+            git -C "$dir" checkout -q FETCH_HEAD
+            git -C "$dir" log --oneline -1
+          done
+          curl -fsSL --retry 5 -o "$HOME/s.gguf" https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
+          ls -la "$HOME/s.gguf"
+      - name: "Install backend dependencies"
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          python -m pip install -q uv
+          R="$HOME/arms/head/studio/backend/requirements"
+          python -m uv pip install -q --system -r "$R/studio.txt"
+          python -m uv pip install -q --system --no-deps -r "$R/no-torch-runtime.txt"
+          python -m uv pip install -q --system 'pytest<9.2' pytest-asyncio pytest-timeout pytest-xdist python-multipart
+      - name: "Same tests at the merge base and at the PR head"
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          bash .github/probe25023/ab_tests.sh changed-linux -n 3 studio/backend/tests/test_account_integration_wiring.py studio/backend/tests/test_account_path_hardening.py studio/backend/tests/test_browse_denylist.py studio/backend/tests/test_comfy_scan_folders.py studio/backend/tests/test_diffusion_lora_scan_folders.py studio/backend/tests/test_launch_models_dir.py studio/backend/tests/test_linux_external_media_paths.py studio/backend/tests/test_openai_auto_switch.py studio/backend/tests/test_recursive_scan_folders.py studio/backend/tests/test_scan_folder_scan_budget.py | tee "$HOME/ab.log"
+          grep -q AB_DONE "$HOME/ab.log"
+      - name: "Same tests at the merge base and at the PR head"
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          bash .github/probe25023/ab_tests.sh neighbours-linux -n 3 studio/backend/tests/test_browse_folders_route.py studio/backend/tests/test_cache_inventory_path_boundary.py studio/backend/tests/test_cached_gguf_routes.py studio/backend/tests/test_chat_history_storage.py studio/backend/tests/test_comfy_auto_text_encoders.py studio/backend/tests/test_export_absolute_paths.py studio/backend/tests/test_kv_cache_estimate_route.py studio/backend/tests/test_library_routes.py studio/backend/tests/test_local_model_actions.py studio/backend/tests/test_local_model_format.py studio/backend/tests/test_local_models_list_scan_cache.py studio/backend/tests/test_local_models_partial_verdict_cache.py studio/backend/tests/test_media_auto_switch.py studio/backend/tests/test_moved_side_models.py studio/backend/tests/test_mtp_drafter_companion.py studio/backend/tests/test_ollama_api_catalog.py studio/backend/tests/test_ollama_manifest_load_resolution.py studio/backend/tests/test_omlx_model_discovery.py studio/backend/tests/test_project_files.py studio/backend/tests/test_project_server_folder.py studio/backend/tests/test_project_working_folder.py studio/backend/tests/test_rag_linked_folders.py studio/backend/tests/test_sandbox_files_and_storage_roots.py studio/backend/tests/test_scan_memo.py studio/backend/tests/test_split_gguf_root_projector.py studio/backend/tests/test_studio_db_settings_reader.py studio/backend/tests/test_torn_local_gguf_listing.py studio/backend/tests/test_windows_external_drive_paths.py studio/backend/hub/tests/test_download_to_folder.py studio/backend/hub/tests/test_model_services.py | tee "$HOME/ab.log"
+          grep -q AB_DONE "$HOME/ab.log"
