@@ -1,0 +1,67 @@
+name: "probe-25023 wslscan"
+
+on:
+  push:
+    branches:
+      - "pr-25023-probe-ci"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: "Targeted repro"
+    runs-on: "windows-latest"
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "Import Ubuntu 24.04 as WSL2"
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          wsl --set-default-version 2
+          $url = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz'
+          $dist = Join-Path $env:RUNNER_TEMP 'wsl-dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri $url -OutFile "$dist/rootfs.tar.gz" -UseBasicParsing -TimeoutSec 900
+          $actual = (Get-FileHash "$dist/rootfs.tar.gz" -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne '2a790896740b14d637dbdc583cce1ba081ac53b9e9cdb46dc09a2f73abbd9934') { throw "rootfs checksum mismatch: $actual" }
+          wsl --import probe "$dist/instance" "$dist/rootfs.tar.gz" --version 2
+          if ($LASTEXITCODE -ne 0) { throw "wsl --import failed ($LASTEXITCODE)" }
+          wsl -l -v
+          wsl -d probe -- sh -c 'cat /proc/version; cat /etc/wsl.conf; mount | grep drvfs; mount | grep 9p'
+      - name: "Real Windows folders"
+        shell: pwsh
+        run: |
+          $pf = 'C:\Program Files\ProbeApp'
+          $dirs = "$pf\models", "$pf\docs\sub", "$pf\comfy\models\diffusion_models", 'C:\models', "$env:USERPROFILE\models",
+            'C:\comfy\models\diffusion_models', 'C:\comfy\models\vae', 'C:\comfy\models\clip'
+          New-Item -ItemType Directory -Force $dirs | Out-Null
+          Invoke-WebRequest -Uri 'https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf' -OutFile C:\s.gguf -UseBasicParsing
+          foreach ($d in "$pf\models", 'C:\models', "$env:USERPROFILE\models") { Copy-Item C:\s.gguf "$d\stories260K.gguf" }
+          Copy-Item C:\s.gguf "$pf\comfy\models\diffusion_models\probe-dit.gguf"
+          Set-Content -Encoding ascii "$pf\docs\top.txt" 'The top file talks about apples and pears.'
+          Set-Content -Encoding ascii "$pf\docs\sub\sub.txt" 'The sub file talks about oranges and lemons.'
+          Set-Content -Encoding ascii C:\comfy\extra_model_paths.yaml "app:`n  base_path: /mnt/c/Program Files/ProbeApp/comfy/models`n  diffusion_models: diffusion_models`n" 
+      - name: "Install backend dependencies inside WSL"
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          $src = (wsl -d probe -- wslpath -a ($env:GITHUB_WORKSPACE -replace '\\','/')).Trim()
+          wsl -d probe -u root -- bash "$src/.github/probe25023/wsl_setup.sh"
+          if ($LASTEXITCODE -ne 0) { throw "setup failed" }
+      - name: "Is an old folder still scanned after the update, inside WSL"
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $src = (wsl -d probe -- wslpath -a ($env:GITHUB_WORKSPACE -replace '\\','/')).Trim()
+          wsl -d probe -u root -- bash "$src/.github/probe25023/wsl_scan_run.sh" "$src" | Tee-Object -FilePath probe.log
+          if (-not (Select-String -Path probe.log -Pattern 'PROBE_DONE' -Quiet)) { throw 'probe did not finish' }

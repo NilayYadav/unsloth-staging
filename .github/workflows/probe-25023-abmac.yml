@@ -1,9 +1,6 @@
 name: "probe-25023 abmac"
 
 on:
-  push:
-    branches:
-      - "pr-25023-probe-ci"
   workflow_dispatch:
 
 concurrency:
