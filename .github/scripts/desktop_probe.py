@@ -23,8 +23,9 @@ class Cdp:
     def __init__(s, url):
         import websocket
         s.n = 0; s.ws = websocket.create_connection(url, timeout=60, suppress_origin=True)
-        for m, a in (("Page.enable", {}), ("Page.addScriptToEvaluateOnNewDocument", {"source": "Object.defineProperty(Navigator.prototype, 'webdriver', {get: () => true}); localStorage.unsloth_onboarding_done = 'true';"}), ("Page.reload", {})): s.send(m, a)
-        time.sleep(3)
+        for m, a in (("Page.enable", {}), ("Page.addScriptToEvaluateOnNewDocument", {"source": "Object.defineProperty(Navigator.prototype, 'webdriver', {get: () => true}); localStorage.unsloth_onboarding_done = 'true';"})): s.send(m, a)
+        first = s.ev("location.href"); wait(s.ready, 120); time.sleep(3); s.send("Page.reload", {}); time.sleep(3); wait(s.ready, 120); print("INFO first page", first, flush=True)
+    def ready(s): return s.ev("location.href.includes(" + json.dumps(os.environ.get("PAGE", "tauri")) + ") && document.readyState === 'complete'")
     def send(s, method, params): s.n += 1; s.ws.send(json.dumps({"id": s.n, "method": method, "params": params}))
     def ev(s, code):
         s.send("Runtime.evaluate", {"expression": code, "returnByValue": True, "awaitPromise": True, "userGesture": True})
@@ -182,7 +183,8 @@ def main():
 
     try:
         wait(lambda: d.js("return location.pathname.startsWith('/chat') && !!document.querySelector('[data-slot=\"window-titlebar-drag\"]')"), 240)
-        d.front(); time.sleep(8); print("INFO dialogs at start", d.js(OPEN + ".length"), "webdriver", d.js("return navigator.webdriver")); d.js("document.querySelector('[data-onboarding]') && dispatchEvent(new Event('noop'))")
+        d.front(); time.sleep(8); print("INFO dialogs at start", d.js(OPEN + ".length"), "webdriver", d.js("return navigator.webdriver"))
+        d.js("[...document.querySelectorAll('[role=dialog] button')].find(b => /^Skip setup$/.test(b.innerText.trim()))?.click()"); time.sleep(1.5); print("INFO dialogs after skip", d.js(OPEN + ".length"), flush=True); d.js("document.querySelector('[data-onboarding]') && dispatchEvent(new Event('noop'))")
         print("INFO " + json.dumps({"ua": d.js("return navigator.userAgent"), "path": d.js("return location.pathname"), "window": d.pos()}))
         if has(d, "[data-onboarding]"):
             d.js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))"); time.sleep(1)
