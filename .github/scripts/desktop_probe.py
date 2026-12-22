@@ -1,10 +1,13 @@
 """Drive the shipped Desktop app with the real OS mouse while a modal is open (Linux: WebDriver, Windows: WebView2 CDP)."""
-import base64, json, os, subprocess, sys, time, urllib.request
+import base64, json, os, struct, subprocess, sys, time, urllib.request, zlib
 from pathlib import Path
 
 OUT = Path(os.environ["OUT"]); OUT.mkdir(parents=True, exist_ok=True)
 APP = os.environ["APP_BIN"]; WIN = sys.platform == "win32"; ROWS = []
-IMG = "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/pipeline-cat-chonk.jpeg"
+def png(w=320, h=200):
+    c = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    return b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + c(b"IDAT", zlib.compress((b"\0" + b"\x30\x90\xd0" * w) * h)) + c(b"IEND", b"")
+IMG = "data:image/png;base64," + base64.b64encode(png()).decode()
 
 def wait(fn, t, every=0.3):
     end = time.time() + t; last = None
@@ -26,7 +29,10 @@ if WIN:
         def __init__(s):
             env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222")
             s.proc = subprocess.Popen([APP], env=env); s.pw = sync_playwright().start()
-            s.b = wait(lambda: s.pw.chromium.connect_over_cdp("http://127.0.0.1:9222"), 90)
+            try: s.b = wait(lambda: s.pw.chromium.connect_over_cdp("http://127.0.0.1:9222"), 60)
+            except TimeoutError:
+                ps = "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | ? { $_.CommandLine -notmatch '--type=' } | % { $_.CommandLine }"
+                print("INFO webview " + subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout[:1500]); s.pixels(); raise
             s.page = wait(lambda: next(p for c in s.b.contexts for p in c.pages if "tauri" in p.url), 60)
         def js(s, body, *a): return s.page.evaluate("a => { const arguments_ = a; " + body.replace("arguments[", "arguments_[") + " }", list(a))
         def ajs(s, body): return s.page.evaluate("async () => { " + body + " }")
@@ -47,6 +53,22 @@ if WIN:
         def shot(s, n):
             try: ImageGrab.grab().save(OUT / f"{n}.png")
             except Exception as e: print("shot", e)
+        def dim(s):
+            x, y, w, h = s.pos(); px = list(ImageGrab.grab((x + w // 3, y + h - 9, x + w // 2, y + h - 4)).convert("L").getdata()); return round(sum(px) / len(px), 1)
+        def keys(s, *k):
+            for c in k: u.keybd_event(c, 0, 0, 0)
+            for c in reversed(k): u.keybd_event(c, 0, 2, 0)
+            time.sleep(1.2)
+        def pixels(s):
+            s.front(); time.sleep(1); s.shot("pixels-start"); base = s.dim(); rows = {"case": "pixels", "closed": base}
+            for name, dx, drag in (("drag", .5, True), ("minimize", None, False)):
+                s.keys(0x11, 0xBC); s.shot(f"pixels-{name}-before"); o = s.dim(); x, y, w, h = s.pos()
+                s.move(x + w * dx if dx else x + w - 115, y + 17); time.sleep(.2); s.down(); time.sleep(.1)
+                if drag:
+                    for i in range(1, 7): s.move(x + w * dx + 10 * i, y + 17 + 6 * i); time.sleep(.05)
+                s.up(); time.sleep(1); m = s.minimized(); s.front(); time.sleep(1); s.shot(f"pixels-{name}-after"); a = s.dim()
+                rows[name] = {"settings_open": o, "after": a, "window_moved": s.pos()[:2] != [x, y], "minimized": m}; s.keys(0x1B)
+            print("ROW " + json.dumps(rows), flush=True)
         def quit(s): subprocess.run(["taskkill", "/F", "/T", "/PID", str(s.proc.pid)], capture_output=True)
 else:
     class D:
@@ -84,7 +106,7 @@ viewer = lambda d: d.js(OPEN + ".some(e => e.querySelector('[aria-label=\"Zoom i
 has = lambda d, sel: d.js("return !!document.querySelector(arguments[0])", sel)
 def go(d, path): d.js("history.pushState({}, '', arguments[0]); dispatchEvent(new PopStateEvent('popstate'));", path)
 def mid(d, sel, text=None):
-    return d.js("""const e = [...document.querySelectorAll(arguments[0])].find(e => !arguments[1] || (e.innerText||'').trim() === arguments[1]);
+    return d.js("""const e = [...document.querySelectorAll(arguments[0])].find(e => e.getBoundingClientRect().width > 0 && (!arguments[1] || (e.innerText||'').trim() === arguments[1]));
       if (!e) return null; const r = e.getBoundingClientRect(); return [r.left + r.width/2, r.top + r.height/2];""", sel, text)
 
 def main():
@@ -104,7 +126,12 @@ def main():
             for i in range(1, 7): d.move(x + drag[0] * i / 6, y + drag[1] * i / 6); time.sleep(.05)
         d.up(); time.sleep(.8)
     def opened():
-        if not settings(d): go(d, "/settings"); wait(lambda: settings(d), 20); time.sleep(.5)
+        for _ in range(4):
+            if settings(d): break
+            click(wait(lambda: mid(d, '[aria-label="Settings"]'), 10))
+            try: wait(lambda: settings(d), 4)
+            except TimeoutError: pass
+        wait(lambda: settings(d), 1); time.sleep(.5)
     def case(name, fn):
         row = {"case": name}
         try: row.update(fn())
@@ -119,14 +146,14 @@ def main():
             d.js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))"); time.sleep(1)
         cal(); print("INFO " + json.dumps(CAL)); DRAG = '[data-slot="window-titlebar-drag"]'; CARD = '[data-testid="tauri-update-banner"]'
 
+        def free_drag():
+            a = d.pos(); click(mid(d, DRAG), drag=(50, 30)); b = d.pos(); return {"window_moved": a[:2] != b[:2], "modal_still_open": True}
+        case("control_drag_no_modal", free_drag)
+
         def popup_control():
             wait(lambda: has(d, CARD), 60); opened(); n = "[data-testid=tauri-update-release-notes-toggle]"
-            click(mid(d, n)); return {"popup_reacted": d.js("return document.querySelector(arguments[0]).getAttribute('aria-expanded') === 'true'", n), "modal_still_open": settings(d)}
+            click(mid(d, n)); r = d.js("return document.querySelector(arguments[0]).getAttribute('aria-expanded') === 'true'", n); click(mid(d, n)); return {"popup_reacted": r, "modal_still_open": settings(d)}
         case("control_popup_over_settings", popup_control)
-
-        def grip():
-            opened(); w = d.js("return [innerWidth/2, innerHeight-2]"); click(w); return {"modal_still_open": settings(d)}
-        case("control_resize_grip", grip)
 
         def drag():
             opened(); d.shot("titlebar_drag-before"); a = d.pos(); click(mid(d, DRAG), drag=(-70, 50)); b = d.pos()
@@ -136,6 +163,11 @@ def main():
         def mini():
             opened(); click(mid(d, '[aria-label="Minimize window"]')); m = d.minimized(); d.front(); time.sleep(.8); return {"window_minimized": m, "modal_still_open": settings(d)}
         case("titlebar_minimize", mini)
+
+        def maxi():
+            opened(); a = d.pos(); click(mid(d, '[aria-label="Maximize window"]')); b = d.pos(); r = {"window_maximized": b[2] > a[2], "modal_still_open": settings(d)}
+            time.sleep(.5); click(wait(lambda: mid(d, '[aria-label="Restore window"]'), 5)); return r
+        case("titlebar_maximize", maxi)
 
         def typed():
             go(d, "/tasks"); wait(lambda: mid(d, "button", "New task"), 20); click(mid(d, "button", "New task")); T = '[role=dialog] textarea'; wait(lambda: has(d, T), 10); time.sleep(.4)
@@ -157,8 +189,14 @@ def main():
             click(mid(d, CARD + " button.absolute")); return {"seed": r, "popup_closed": not has(d, CARD), "modal_still_open": viewer(d)}
         case("viewer_popup", view)
 
+        def grip():
+            opened(); w = d.js("return [innerWidth/2, innerHeight-2]"); click(w); d.move(5, 5); d.down(); d.up(); time.sleep(.5); return {"modal_still_open": settings(d)}
+        case("control_resize_grip", grip)
+
         def upd():
-            go(d, "/chat"); time.sleep(.5); opened(); wait(lambda: mid(d, ".settings-surface button", "Update now"), 20); d.shot("update_from_settings-before")
+            go(d, "/chat"); time.sleep(.5)
+            if has(d, CARD): click(mid(d, CARD + " button.absolute"))
+            opened(); wait(lambda: mid(d, ".settings-surface button", "Update now"), 20); d.shot("update_from_settings-before")
             click(mid(d, ".settings-surface button", "Update now")); time.sleep(1.5)
             under = d.js("return document.body.innerText.match(/Updating[^\\n]*/)?.[0] || null")
             top = d.js("const e = document.elementFromPoint(innerWidth/2, innerHeight/2); return e?.closest('.settings-surface') ? 'settings' : (e?.innerText || e?.tagName || '').slice(0, 60)")

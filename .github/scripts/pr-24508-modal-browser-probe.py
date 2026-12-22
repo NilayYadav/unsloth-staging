@@ -1,5 +1,5 @@
 """Do popups, the title bar and the update screen behave while a modal is open? Browser + Tauri stub."""
-import asyncio, base64, json, os, secrets, socket, subprocess, sys, time, urllib.request
+import asyncio, base64, json, os, secrets, socket, struct, subprocess, sys, time, urllib.request, zlib
 from pathlib import Path
 from playwright.async_api import async_playwright
 
@@ -7,8 +7,10 @@ HOME = Path(os.environ["UNSLOTH_STUDIO_HOME"])
 OUT = Path(os.environ["STUDIO_ARTIFACT_DIR"]); OUT.mkdir(parents=True, exist_ok=True)
 BROWSER = os.environ.get("STUDIO_BROWSER", "chromium")
 PW = "Repro-" + secrets.token_hex(12)
-PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=")
-IMG = "https://huggingface.co/repro-image.png"
+def png(w=320, h=200):
+    c = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    return b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + c(b"IDAT", zlib.compress((b"\0" + b"\x30\x90\xd0" * w) * h)) + c(b"IEND", b"")
+IMG = "data:image/png;base64," + base64.b64encode(png()).decode()
 SETTINGS = '[role="dialog"][data-state="open"].settings-surface'
 VIEWER = '[role="dialog"][data-state="open"]:has([aria-label="Zoom in"])'
 ROWS = []
@@ -48,6 +50,11 @@ class T:
     async def vis(s, sel):
         l = s.p.locator(sel); return bool(await l.count()) and await l.first.is_visible()
     async def mid(s, sel):
+        last = None
+        for _ in range(40):
+            now = await s.p.locator(sel).first.bounding_box()
+            if now and now == last: break
+            last = now; await s.p.wait_for_timeout(200)
         b = await s.p.locator(sel).first.bounding_box()
         return b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
     async def click(s, sel=None, xy=None):
@@ -57,8 +64,12 @@ class T:
         return await s.p.evaluate("""([x,y]) => { const e = document.elementFromPoint(x,y); if (!e) return 'none';
           return e.closest('.settings-surface') ? 'settings' : e.closest('[data-slot$="-overlay"]') ? 'backdrop' : (e.innerText||e.tagName).slice(0,40) }""", [x, y])
     async def settings(s):
-        await s.p.evaluate("history.pushState({}, '', '/settings'); dispatchEvent(new PopStateEvent('popstate'))")
-        await s.p.wait_for_selector(SETTINGS, timeout=30000); await s.p.wait_for_timeout(500)
+        gear = s.p.locator('[aria-label="Settings"]:visible').first; await gear.wait_for(timeout=30000)
+        for _ in range(4):
+            await gear.click()
+            try: await s.p.wait_for_selector(SETTINGS, timeout=6000); break
+            except Exception: pass
+        await s.p.wait_for_selector(SETTINGS, timeout=1000); await s.p.wait_for_timeout(600)
     async def calls(s, name):
         return await s.p.evaluate("n => (window.__unsloth_scene?.invokes||[]).filter(c => c === n).length", name)
 
@@ -69,7 +80,6 @@ async def case(br, ctx_info, name, fn, desktop=False, path="/chat"):
     await c.add_init_script(seed)
     def js(o): return lambda r: asyncio.ensure_future(r.fulfill(status=200, content_type="application/json", body=json.dumps(o)))
     await c.route("**/api/studio/update-status*", js(APP)); await c.route("**/api/llama/update-status*", js(LLAMA))
-    await c.route(IMG, lambda r: asyncio.ensure_future(r.fulfill(status=200, content_type="image/png", body=PNG, headers={"Access-Control-Allow-Origin": "*"})))
     p = await c.new_page(); row = {"case": name}
     try:
         await p.goto(base + path, wait_until="domcontentloaded", timeout=90000)
@@ -83,9 +93,20 @@ async def case(br, ctx_info, name, fn, desktop=False, path="/chat"):
 
 WEBCARD = '[data-testid="web-update-banner"]'
 SNOOZE = '[data-testid="web-update-snooze-button"]'
+async def gone(t, sel):
+    for i in range(30):
+        if not await t.vis(sel): return True
+        await t.p.wait_for_timeout(100)
+    return False
 async def control_settings_card(t):
-    await t.p.wait_for_selector(WEBCARD, timeout=60000); await t.settings(); await t.click(SNOOZE)
-    return {"popup_closed": not await t.vis(WEBCARD), "modal_still_open": await t.vis(SETTINGS)}
+    await t.p.wait_for_selector(WEBCARD, timeout=60000); await t.settings(); await t.click(SNOOZE); one = await gone(t, WEBCARD)
+    r = {"popup_closed": one, "modal_still_open": await t.vis(SETTINGS)}
+    if not one:
+        await t.click(SNOOZE); r["closed_on_second_click"] = await gone(t, WEBCARD)
+    return r
+async def no_modal_card(t):
+    await t.p.wait_for_selector(WEBCARD, timeout=60000); await t.p.wait_for_timeout(1500); await t.click(SNOOZE)
+    return {"popup_closed": await gone(t, WEBCARD), "modal_still_open": True}
 async def open_viewer(t):
     img = t.p.locator('img[data-streamdown="image"]').first
     await img.wait_for(state="visible", timeout=60000); await img.click()
@@ -93,12 +114,12 @@ async def open_viewer(t):
 async def viewer_card(t):
     await t.p.wait_for_selector(WEBCARD, timeout=60000); await open_viewer(t)
     await t.p.screenshot(path=str(OUT / "viewer_card-before.png")); await t.click(SNOOZE)
-    return {"popup_closed": not await t.vis(WEBCARD), "modal_still_open": await t.vis(VIEWER)}
+    return {"popup_closed": await gone(t, WEBCARD), "modal_still_open": await t.vis(VIEWER)}
 async def viewer_toast(t):
     img = t.p.locator('img[data-streamdown="image"]').first; await img.wait_for(state="visible", timeout=60000)
-    await t.p.context.unroute(IMG); await t.p.context.route(IMG, lambda r: asyncio.ensure_future(r.abort()))
+    await t.p.evaluate("() => { const f = window.fetch; window.__f = f; window.fetch = (u, o) => String(u?.url ?? u).startsWith('data:') ? Promise.reject(new TypeError('blocked')) : f(u, o) }")
     await img.hover(); await t.p.locator('button[title="Download image"]').first.click()
-    toast = '[data-sonner-toast]'; await t.p.wait_for_selector(toast, timeout=15000)
+    toast = '[data-sonner-toast]'; await t.p.wait_for_selector(toast, timeout=15000); await t.p.evaluate("window.fetch = window.__f")
     await open_viewer(t); await t.p.screenshot(path=str(OUT / "viewer_toast-before.png"))
     n = await t.p.locator(toast).count(); await t.click(toast + " [data-close-button]")
     return {"popup_closed": await t.p.locator(toast).count() < n, "modal_still_open": await t.vis(VIEWER)}
@@ -132,7 +153,7 @@ def update(mode):
         await t.p.wait_for_selector('[data-testid="tauri-update-banner"]', timeout=60000); await t.settings()
         b = t.p.locator(SETTINGS).get_by_role("button", name="Update now").first
         await b.wait_for(timeout=20000); await b.click(); await t.p.wait_for_timeout(1500)
-        r = {"modal_still_open": await t.vis(SETTINGS), "start_calls": await t.calls("start_backend_update"), "centre_shows": await t.top(640, 400)}
+        r = {"modal_still_open": await t.vis(SETTINGS), "start_calls": await t.calls("start_backend_update"), "centre_shows": await t.top(640, 400), "update_screen_mounted": await t.p.evaluate("/Updating|Update failed/.test(document.body.innerText)")}
         if mode == "fail":
             retry = t.p.get_by_role("button", name="Retry", exact=True, include_hidden=True).last; await retry.wait_for(state="attached", timeout=15000)
             x, y = (lambda q: (q["x"] + q["width"] / 2, q["y"] + q["height"] / 2))(await retry.bounding_box())
@@ -156,7 +177,7 @@ async def main():
         stub = (Path(__file__).parent / "modal_tauri_stub.js").read_text(encoding="utf-8")
         for k, v in (("__PORT__", str(p)), ("__ACCESS__", tok), ("__REFRESH__", s.get("refresh_token", ""))): stub = stub.replace(k, v)
         info = (base, seed, stub); chat = "/chat?thread=repro-1"
-        jobs = [("control_settings_popup", control_settings_card, False, "/chat"), ("viewer_card", viewer_card, False, chat),
+        jobs = [("control_popup_no_modal", no_modal_card, False, "/chat"), ("control_settings_popup", control_settings_card, False, "/chat"), ("viewer_card", viewer_card, False, chat),
                 ("viewer_toast", viewer_toast, False, chat), ("update_running", update("hang"), True, "/chat"), ("update_failed", update("fail"), True, "/chat")]
         if sys.platform == "darwin": jobs += [("mac_drag_strip", mac_strip, True, "/chat")]
         else: jobs += [("control_resize_grip", grip, True, "/chat"), ("titlebar_drag", bar(DRAG, "plugin:window|start_dragging"), True, "/chat"),

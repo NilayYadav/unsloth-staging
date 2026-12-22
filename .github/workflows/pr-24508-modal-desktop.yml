@@ -103,7 +103,13 @@ jobs:
           OUT: ${{ github.workspace }}/out
           PYTHONUTF8: '1'
         shell: pwsh
-        run: python .github/scripts/desktop_probe.py
+        run: |
+          foreach ($hive in 'HKCU:', 'HKLM:') {
+            $k = "$hive\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+            New-Item -Path $k -Force | Out-Null
+            New-ItemProperty -Path $k -Name 'unsloth-studio.exe' -Value '--remote-debugging-port=9222' -PropertyType String -Force | Out-Null
+          }
+          python .github/scripts/desktop_probe.py
       - name: App log
         if: failure()
         shell: pwsh
@@ -113,47 +119,6 @@ jobs:
         if: always()
         with:
           name: desktop-windows
-          path: |
-            out/*.png
-            out/*.json
-
-  macos:
-    name: Desktop app (macOS)
-    runs-on: macos-15
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
-        with:
-          python-version: '3.12'
-      - name: Install the shipped app and its backend
-        timeout-minutes: 30
-        env:
-          UNSLOTH_NO_TORCH: '1'
-          UNSLOTH_SKIP_AUTOSTART: '1'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dl logs
-          python -m pip install -q pyobjc-framework-Quartz "pillow>=10,<13" & PIP=$!
-          curl -fsSL -o dl/app.tgz "$REL/v0.1.940-beta/Unsloth-Desktop-ARM64.app.tar.gz"
-          tar xzf dl/app.tgz -C /Applications
-          APP="$(ls -d /Applications/Unsloth*.app | head -1)"
-          echo "APP_BIN=$APP/Contents/MacOS/unsloth-studio" >> "$GITHUB_ENV"
-          (cd "$RUNNER_TEMP" && bash "$APP/Contents/Resources/install.sh" --tauri < /dev/null) > logs/backend.log 2>&1 || { tail -30 logs/backend.log; exit 1; }
-          wait "$PIP"
-      - name: Drive the app with a real mouse
-        timeout-minutes: 10
-        env:
-          OUT: ${{ github.workspace }}/out
-        shell: bash
-        run: python .github/scripts/mac_probe.py
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        if: always()
-        with:
-          name: desktop-macos
           path: |
             out/*.png
             out/*.json
