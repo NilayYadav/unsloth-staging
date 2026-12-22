@@ -245,7 +245,7 @@ def main():
         closed(); go(d, "/chat"); time.sleep(1)
 
         def grip():
-            opened(); w = d.js("return [innerWidth/2, innerHeight-2]"); click(w); d.move(5, 5); d.down(); d.up(); time.sleep(.5); return {"modal_still_open": settings(d)}
+            d.placed = 0; d.front(); time.sleep(1); opened(); w = d.js("return [innerWidth/2, innerHeight-2]"); click(w); d.move(5, 5); d.down(); d.up(); time.sleep(.5); return {"modal_still_open": settings(d)}
         case("control_resize_grip", grip)
 
         def upd():
