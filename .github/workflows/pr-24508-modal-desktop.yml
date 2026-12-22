@@ -1,0 +1,159 @@
+name: Modal repro desktop
+
+on:
+  push:
+    branches:
+      - pr-24508-modal-repro-ci
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  REL: https://github.com/unslothai/unsloth/releases/download
+
+jobs:
+  linux:
+    name: Desktop app (Linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the shipped app, its backend and the driver
+        timeout-minutes: 30
+        env:
+          UNSLOTH_NO_TORCH: '1'
+          UNSLOTH_SKIP_AUTOSTART: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dl logs
+          curl -fsSL -o dl/app.deb "$REL/v0.1.939-beta/Unsloth-Desktop-Ubuntu.deb"
+          cargo install tauri-driver --version 2.0.6 --locked > logs/cargo.log 2>&1 & CARGO=$!
+          bash .github/scripts/retry-with-apt-lock.sh sudo apt-get update -qq
+          bash .github/scripts/retry-with-apt-lock.sh sudo apt-get install -y -qq --no-install-recommends \
+            xvfb xauth openbox xdotool x11-utils imagemagick webkit2gtk-driver ./dl/app.deb
+          PKG="$(dpkg-deb -f dl/app.deb Package)"
+          echo "APP_BIN=$(dpkg -L "$PKG" | grep -E '^/usr/bin/' | head -1)" >> "$GITHUB_ENV"
+          SH="$(dpkg -L "$PKG" | grep -E '/install\.sh$' | head -1)"
+          (cd "$RUNNER_TEMP" && bash "$SH" --tauri < /dev/null) > logs/backend.log 2>&1 || { tail -30 logs/backend.log; exit 1; }
+          wait "$CARGO" || { tail -30 logs/cargo.log; exit 1; }
+          "$HOME/.unsloth/studio/unsloth_studio/bin/unsloth" --version
+      - name: Drive the app with a real mouse
+        timeout-minutes: 10
+        env:
+          OUT: ${{ github.workspace }}/out
+        shell: bash
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          xvfb-run -a -s "-screen 0 1440x900x24" bash -c 'openbox & sleep 1; exec python3 .github/scripts/desktop_probe.py'
+      - name: App log
+        if: failure()
+        shell: bash
+        run: |
+          grep -hE 'disposition=|ERROR|WARN' "$HOME/.unsloth/studio/tauri.log" | tail -30 || true
+          tail -20 out/driver.log || true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: desktop-linux
+          path: |
+            out/*.png
+            out/*.json
+
+  windows:
+    name: Desktop app (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Install the shipped app and its backend
+        timeout-minutes: 35
+        env:
+          UNSLOTH_NO_TORCH: '1'
+          UNSLOTH_SKIP_AUTOSTART: '1'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dl, logs | Out-Null
+          python -m pip install -q "playwright<2" "pillow>=10,<13"
+          curl.exe -fsSL -o dl/app.exe "$env:REL/v0.1.939-beta/Unsloth-Desktop-Windows-x64.exe"
+          $p = Start-Process -FilePath dl/app.exe -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit $($p.ExitCode)" }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA","$env:ProgramFiles" -Recurse -Filter '*unsloth*.exe' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          "APP_BIN=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          $ps1 = Get-ChildItem (Split-Path -Parent $exe.FullName) -Recurse -Filter install.ps1 | Select-Object -First 1
+          & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ps1.FullName --tauri *> logs/backend.log
+          if ($LASTEXITCODE -ne 0) { Get-Content logs/backend.log -Tail 30; exit 1 }
+          Write-Host "app: $($exe.FullName)"
+      - name: Drive the app with a real mouse
+        timeout-minutes: 10
+        env:
+          OUT: ${{ github.workspace }}/out
+          PYTHONUTF8: '1'
+        shell: pwsh
+        run: python .github/scripts/desktop_probe.py
+      - name: App log
+        if: failure()
+        shell: pwsh
+        run: |
+          Select-String -Path "$env:USERPROFILE\.unsloth\studio\tauri.log" -Pattern 'disposition=|ERROR|WARN' -ErrorAction SilentlyContinue | Select-Object -Last 30 | ForEach-Object { $_.Line }
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: desktop-windows
+          path: |
+            out/*.png
+            out/*.json
+
+  macos:
+    name: Desktop app (macOS)
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Install the shipped app and its backend
+        timeout-minutes: 30
+        env:
+          UNSLOTH_NO_TORCH: '1'
+          UNSLOTH_SKIP_AUTOSTART: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dl logs
+          python -m pip install -q pyobjc-framework-Quartz "pillow>=10,<13" & PIP=$!
+          curl -fsSL -o dl/app.tgz "$REL/v0.1.940-beta/Unsloth-Desktop-ARM64.app.tar.gz"
+          tar xzf dl/app.tgz -C /Applications
+          APP="$(ls -d /Applications/Unsloth*.app | head -1)"
+          echo "APP_BIN=$APP/Contents/MacOS/unsloth-studio" >> "$GITHUB_ENV"
+          (cd "$RUNNER_TEMP" && bash "$APP/Contents/Resources/install.sh" --tauri < /dev/null) > logs/backend.log 2>&1 || { tail -30 logs/backend.log; exit 1; }
+          wait "$PIP"
+      - name: Drive the app with a real mouse
+        timeout-minutes: 10
+        env:
+          OUT: ${{ github.workspace }}/out
+        shell: bash
+        run: python .github/scripts/mac_probe.py
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: desktop-macos
+          path: |
+            out/*.png
+            out/*.json
