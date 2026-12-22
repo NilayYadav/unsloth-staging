@@ -45,6 +45,7 @@ u.start()
 rows = u.rows(note="PR on the same home")
 u.rows("models", note="PR on the same home")
 u.local("stories260k", "PR on the same home")
+u.add("hub", "/library/probe-models", recursive=True, keep=True, tag="toggle-subfolders")
 for r in rows:
     status, body = u.req("DELETE", f"/api/hub/scan-folders/{r['id']}")
     emit("remove", arm="head", path=r["path"], status=status, body=body)
