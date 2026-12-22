@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+apt-get install -y -qq --no-install-recommends libatomic1 >/dev/null
 V=v22.20.0
 cd ~ && curl -fsSL "https://nodejs.org/dist/$V/node-$V-linux-x64.tar.xz" -o node.tar.xz && tar xJf node.tar.xz && mv "node-$V-linux-x64" node
 export PATH=$HOME/node/bin:$PATH NODE_OPTIONS=--max-old-space-size=6144
