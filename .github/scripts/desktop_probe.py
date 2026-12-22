@@ -19,26 +19,36 @@ def wait(fn, t, every=0.3):
         time.sleep(every)
     raise TimeoutError(f"{t}s, last={str(last)[:160]}")
 
+class Cdp:
+    def __init__(s, url):
+        import websocket
+        s.n = 0; s.ws = websocket.create_connection(url, timeout=60, suppress_origin=True)
+    def ev(s, code):
+        s.n += 1; s.ws.send(json.dumps({"id": s.n, "method": "Runtime.evaluate", "params": {"expression": code, "returnByValue": True, "awaitPromise": True, "userGesture": True}}))
+        while True:
+            m = json.loads(s.ws.recv())
+            if m.get("id") == s.n: break
+        r = m.get("result", {})
+        if "error" in m or "exceptionDetails" in r: raise RuntimeError(json.dumps(m)[:300])
+        return r["result"].get("value")
+    def js(s, body, *a): return s.ev("(function () { " + body + " }).apply(null, " + json.dumps(a) + ")")
+    def ajs(s, body): return s.ev("(async () => { " + body + " })()")
+def tauri_page():
+    t = json.loads(urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=5).read())
+    return next((x for x in t if x.get("type") == "page" and os.environ.get("PAGE", "tauri") in x["url"] and x.get("webSocketDebuggerUrl")), None)
+
 if WIN:
     import ctypes
     from ctypes import wintypes
     from PIL import ImageGrab
-    from playwright.sync_api import sync_playwright
     u = ctypes.windll.user32; u.SetProcessDPIAware()
     class D:
         def __init__(s):
             env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222")
-            s.proc = subprocess.Popen([APP], env=env); s.pw = sync_playwright().start()
-            targets = lambda: json.loads(urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=5).read())
-            try: print("INFO targets", [t["url"][:60] for t in wait(lambda: [t for t in targets() if "tauri" in t["url"]], 120)])
-            except TimeoutError as e: print("INFO no tauri page:", e)
-            try: s.b = wait(lambda: s.pw.chromium.connect_over_cdp("http://127.0.0.1:9222"), 60)
-            except TimeoutError:
-                ps = "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | ? { $_.CommandLine -notmatch '--type=' } | % { $_.CommandLine }"
-                print("INFO webview " + subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout[:1500]); s.pixels(); raise
-            s.page = wait(lambda: next(p for c in s.b.contexts for p in c.pages if "tauri" in p.url), 60)
-        def js(s, body, *a): return s.page.evaluate("a => { const arguments_ = a; " + body.replace("arguments[", "arguments_[") + " }", list(a))
-        def ajs(s, body): return s.page.evaluate("async () => { " + body + " }")
+            s.proc = subprocess.Popen([APP], env=env)
+            try: s.cdp = Cdp(wait(tauri_page, 180)["webSocketDebuggerUrl"])
+            except Exception: s.shot("VOID-attach"); s.quit(); raise
+            s.js, s.ajs = s.cdp.js, s.cdp.ajs; print("INFO attached", s.js("return location.href"), flush=True)
         def hwnd(s):
             r = []
             def cb(h, _):
@@ -46,10 +56,19 @@ if WIN:
                 if u.IsWindowVisible(h) and n.value == "Unsloth": r.append(h)
                 return True
             u.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(cb), 0); return r[0] if r else None
+        def titles(s):
+            r = []
+            def cb(h, _):
+                n = ctypes.create_unicode_buffer(200); u.GetWindowTextW(h, n, 200)
+                if n.value: r.append([n.value[:40], bool(u.IsWindowVisible(h))])
+                return True
+            u.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(cb), 0); return r[:25]
         def pos(s):
             q = wintypes.RECT(); u.GetWindowRect(s.hwnd(), ctypes.byref(q)); return [q.left, q.top, q.right - q.left, q.bottom - q.top]
         def front(s):
-            h = wait(s.hwnd, 90); u.ShowWindow(h, 9)
+            try: h = wait(s.hwnd, 90)
+            except TimeoutError: print("INFO windows", s.titles(), flush=True); raise
+            u.ShowWindow(h, 9)
             if not getattr(s, "placed", 0):
                 time.sleep(3); s.placed = 1; sw = u.GetSystemMetrics(0); u.SetWindowPos(h, wintypes.HWND(-1), 10, 10, min(1000, sw - 20), 680, 0x40); time.sleep(1)
                 x, y, w, _ = s.pos(); u.SetWindowPos(h, wintypes.HWND(-1), min(10, sw - w), 10, 0, 0, 0x41); print("INFO placed", s.pos(), "screen", sw, u.GetSystemMetrics(1))
@@ -138,7 +157,9 @@ def main():
     def opened():
         for _ in range(4):
             if settings(d): break
-            click(wait(lambda: mid(d, '[aria-label="Settings"]'), 10))
+            g = wait(lambda: mid(d, '[aria-label="Settings"]'), 10)
+            if g[0] > 0: click(g)
+            else: d.js("[...document.querySelectorAll('[aria-label=\"Settings\"]')].find(e => e.getBoundingClientRect().width > 0).click()")
             try: wait(lambda: settings(d), 4)
             except TimeoutError: pass
         wait(lambda: settings(d), 1); time.sleep(.5)
@@ -224,5 +245,9 @@ def main():
     finally:
         (OUT / "results.json").write_text(json.dumps(ROWS, indent=1)); d.quit()
     void = [r["case"] for r in ROWS if "void" in r]; bad = [r["case"] for r in ROWS if r["case"].startswith("control") and not r.get("modal_still_open")]
-    print("SUMMARY " + json.dumps({"void": void, "controls_failed": bad})); broken = [r["case"] for r in ROWS if "void" not in r and (not r["modal_still_open"] or False in (r.get("window_moved"), r.get("window_minimized"), r.get("window_maximized")))]; print("STILL_BROKEN " + json.dumps(broken)); return 2 if void or bad else 1 if broken else 0
-sys.exit(main())
+    print("SUMMARY " + json.dumps({"void": void, "controls_failed": bad})); broken = [r["case"] for r in ROWS if "void" not in r and (not r["modal_still_open"] or False in (r.get("window_moved"), r.get("window_minimized"), r.get("window_maximized")))]; print("STILL_BROKEN " + json.dumps(broken)); return 2 if void or bad or len(ROWS) < 7 else 1 if broken else 0
+if __name__ == "__main__":
+    try: code = main()
+    except Exception:
+        import traceback; traceback.print_exc(); code = 2
+    sys.exit(code)
