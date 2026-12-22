@@ -1,0 +1,55 @@
+name: "pr25021 real Safari copy"
+
+on:
+  push:
+    branches:
+      - "pr-25021-safari-ci"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: "Targeted repro"
+    runs-on: "macos-15"
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: "Bundle the real copy helper"
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          cd studio/frontend
+          npm ci --no-audit --no-fund --ignore-scripts
+          sed 's/return document.execCommand("copy") \&\& written;/document.execCommand("copy"); return written;/' src/lib/copy-to-clipboard.ts > src/lib/copy-to-clipboard-patched.ts
+          if cmp -s src/lib/copy-to-clipboard.ts src/lib/copy-to-clipboard-patched.ts; then echo "patch did not apply"; exit 1; fi
+          grep -n "execCommand(\"copy\")" src/lib/copy-to-clipboard.ts src/lib/copy-to-clipboard-patched.ts
+          cp ../../.github/probe25021/entry.ts src/probe-entry.ts
+          mkdir -p /tmp/site /tmp/shots && cp ../../.github/probe25021/index.html /tmp/site/
+          npx --yes esbuild@0.25.0 src/probe-entry.ts --bundle --format=iife --alias:@=./src '--define:import.meta.env={}' --outfile=/tmp/site/bundle.js
+          ls -la /tmp/site
+      - name: "Click both buttons in real Safari"
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          sw_vers
+          sudo safaridriver --enable
+          python -m pip install -q selenium
+          IP=$(ipconfig getifaddr en0)
+          cd /tmp/site && nohup python -m http.server 8765 --bind 0.0.0.0 >/tmp/http.log 2>&1 &
+          sleep 3; curl -sf "http://$IP:8765/index.html" >/dev/null
+          python .github/probe25021/safari_probe.py "$IP" 8765 | tee /tmp/probe.log
+          grep -q PROBE_DONE /tmp/probe.log
