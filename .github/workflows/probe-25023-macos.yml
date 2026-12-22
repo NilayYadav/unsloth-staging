@@ -1,0 +1,65 @@
+name: "probe-25023 macos"
+
+on:
+  push:
+    branches:
+      - "pr-25023-probe-ci"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: "Targeted repro"
+    runs-on: "macos-15"
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: "Fetch merge base and PR head"
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          for pair in base:425d11beab38668ddd5c1e82f0a35c620c6b4ea4 head:1e4d3c9ea5e9a009f73fe31b5ff338220f60237f; do
+            dir="$HOME/arms/${pair%%:*}"; sha="${pair##*:}"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 https://github.com/unslothai/unsloth.git "$sha"
+            git -C "$dir" checkout -q FETCH_HEAD
+            git -C "$dir" log --oneline -1
+          done
+          curl -fsSL --retry 5 -o "$HOME/s.gguf" https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
+          ls -la "$HOME/s.gguf"
+      - name: "Install backend dependencies"
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          python -m pip install -q uv
+          R="$HOME/arms/head/studio/backend/requirements"
+          python -m uv pip install -q --system -r "$R/studio.txt"
+          python -m uv pip install -q --system --no-deps -r "$R/no-torch-runtime.txt"
+      - name: "Real folders and a case-sensitive volume"
+        shell: bash
+        run: |
+          sw_vers; mkdir -p ~/probe/Models
+          cp ~/s.gguf ~/probe/Models/stories260K.gguf
+          sudo mkdir -p /Library/probe-models && sudo chown "$USER" /Library/probe-models && cp ~/s.gguf /Library/probe-models/stories260K.gguf
+          ln -s /Library ~/probe/libdoor; ln -s /library ~/probe/libdoorlower
+          hdiutil create -size 60m -fs "Case-sensitive APFS" -volname CaseVol ~/case.dmg && hdiutil attach ~/case.dmg
+          mkdir -p /Volumes/CaseVol/library /Volumes/CaseVol/Models /Volumes/CaseVol/models
+          ls -la /Volumes/CaseVol; ls -ld /library /LIBRARY/Fonts ~/probe/MODELS
+      - name: "Drive the real backend: merge base, then PR"
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          export BASE_DIR="$HOME/arms/base" HEAD_DIR="$HOME/arms/head"
+          cd .github/probe25023 && python probe_mac.py | tee ~/probe.log
+          grep -q PROBE_DONE ~/probe.log
