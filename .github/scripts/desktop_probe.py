@@ -23,8 +23,11 @@ class Cdp:
     def __init__(s, url):
         import websocket
         s.n = 0; s.ws = websocket.create_connection(url, timeout=60, suppress_origin=True)
+        for m, a in (("Page.enable", {}), ("Page.addScriptToEvaluateOnNewDocument", {"source": "Object.defineProperty(Navigator.prototype, 'webdriver', {get: () => true}); localStorage.unsloth_onboarding_done = 'true';"}), ("Page.reload", {})): s.send(m, a)
+        time.sleep(3)
+    def send(s, method, params): s.n += 1; s.ws.send(json.dumps({"id": s.n, "method": method, "params": params}))
     def ev(s, code):
-        s.n += 1; s.ws.send(json.dumps({"id": s.n, "method": "Runtime.evaluate", "params": {"expression": code, "returnByValue": True, "awaitPromise": True, "userGesture": True}}))
+        s.send("Runtime.evaluate", {"expression": code, "returnByValue": True, "awaitPromise": True, "userGesture": True})
         while True:
             m = json.loads(s.ws.recv())
             if m.get("id") == s.n: break
@@ -154,6 +157,9 @@ def main():
         if drag:
             for i in range(1, 7): d.move(x + drag[0] * i / 6, y + drag[1] * i / 6); time.sleep(.05)
         d.up(); time.sleep(.8)
+    def one():
+        n = d.js(OPEN + ".length")
+        if n > 1: raise RuntimeError(f"{n} dialogs open, expected 1")
     def opened():
         for _ in range(4):
             if settings(d): break
@@ -162,7 +168,7 @@ def main():
             else: d.js("[...document.querySelectorAll('[aria-label=\"Settings\"]')].find(e => e.getBoundingClientRect().width > 0).click()")
             try: wait(lambda: settings(d), 4)
             except TimeoutError: pass
-        wait(lambda: settings(d), 1); time.sleep(.5)
+        wait(lambda: settings(d), 1); time.sleep(.5); one()
     def closed():
         for _ in range(5):
             if d.js(OPEN + ".length === 0"): return
@@ -170,13 +176,13 @@ def main():
         wait(lambda: d.js(OPEN + ".length === 0"), 3)
     def case(name, fn):
         row = {"case": name}
-        try: row.update(fn())
+        try: row.update(fn()); one()
         except Exception as e: row["void"] = f"{type(e).__name__}: {str(e)[:220]}"
         d.shot(("VOID-" if "void" in row else "") + name); ROWS.append(row); print("ROW " + json.dumps(row), flush=True)
 
     try:
         wait(lambda: d.js("return location.pathname.startsWith('/chat') && !!document.querySelector('[data-slot=\"window-titlebar-drag\"]')"), 240)
-        d.front(); time.sleep(1); d.js("document.querySelector('[data-onboarding]') && dispatchEvent(new Event('noop'))")
+        d.front(); time.sleep(8); print("INFO dialogs at start", d.js(OPEN + ".length"), "webdriver", d.js("return navigator.webdriver")); d.js("document.querySelector('[data-onboarding]') && dispatchEvent(new Event('noop'))")
         print("INFO " + json.dumps({"ua": d.js("return navigator.userAgent"), "path": d.js("return location.pathname"), "window": d.pos()}))
         if has(d, "[data-onboarding]"):
             d.js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))"); time.sleep(1)
