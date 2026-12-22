@@ -1,0 +1,33 @@
+name: "probe-25023 testsmac"
+
+on:
+  push:
+    branches:
+      - "pr-25023-fix-ci"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: "Targeted repro"
+    runs-on: "macos-15"
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: "Test files at the PR head and with the fix"
+        timeout-minutes: 50
+        shell: bash
+        run: |
+          bash .github/probe25023/tests.sh "$PWD/.github/probe25023" | tee "$HOME/tests.log"
+          grep -q TESTS_OK "$HOME/tests.log"
