@@ -43,6 +43,18 @@ index d174c3b11b..1dc118683d 100644
          raise ValueError(f"Path under {denied} is not allowed")
  
      # Last, so a denied path is never opened; os.access misses macOS TCC and Windows ACLs.
+diff --git a/studio/backend/tests/test_linux_external_media_paths.py b/studio/backend/tests/test_linux_external_media_paths.py
+index 7e8e702e0e..00d2773d8e 100644
+--- a/studio/backend/tests/test_linux_external_media_paths.py
++++ b/studio/backend/tests/test_linux_external_media_paths.py
+@@ -61,6 +61,7 @@ def _stub_linux_path_checks(monkeypatch):
+ 
+ def _stub_scan_folder_db(monkeypatch):
+     monkeypatch.setattr(studio_db, "get_connection", _ExistingScanFolderConn)
++    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+ 
+ 
+ def test_linux_run_media_policy_accepts_mounted_volume_descendants(monkeypatch):
 diff --git a/studio/backend/tests/test_rag_folder_scan_filters.py b/studio/backend/tests/test_rag_folder_scan_filters.py
 index a05285f6ce..fe4a28b1cc 100644
 --- a/studio/backend/tests/test_rag_folder_scan_filters.py
