@@ -1,0 +1,141 @@
+name: Modal fix desktop
+
+on:
+  push:
+    branches:
+      - pr-24508-modal-fix-ci
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  REL: https://github.com/unslothai/unsloth/releases/download/v0.1.940-beta
+  UNSLOTH_NO_TORCH: '1'
+  UNSLOTH_SKIP_AUTOSTART: '1'
+
+jobs:
+  frontend:
+    name: Frontend tests, types and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+      - working-directory: studio/frontend
+        run: npm ci --strict-allow-scripts --no-fund --no-audit
+      - name: Tests, types and lint together
+        working-directory: studio/frontend
+        shell: bash
+        run: |
+          npm test > test.log 2>&1 & A=$!
+          npm run typecheck > types.log 2>&1 & B=$!
+          npx eslint src/app/provider.tsx src/components/tauri/window-titlebar.tsx src/components/ui/dialog.tsx src/components/ui/sheet.tsx src/components/image-viewer.tsx tests/dialog-toast-outside.test.ts > lint.log 2>&1 & C=$!
+          rc=0; for x in "$A test" "$B types" "$C lint"; do set -- $x; if wait "$1"; then echo "ROW $2 pass"; else echo "ROW $2 FAIL"; rc=1; fi; done
+          grep -E '^# (tests|pass|fail)|^. (tests|pass|fail) ' test.log || true
+          grep -E '^not ok|^\s*✖' test.log | head -30 || true
+          tail -15 types.log lint.log; exit $rc
+
+  linux:
+    name: Patched app (Linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8  # stable @ 2026-03-27
+      - name: Build the patched app and install its backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dl logs
+          curl -fsSL -o dl/app.deb "$REL/Unsloth-Desktop-Ubuntu.deb"
+          bash .github/scripts/retry-with-apt-lock.sh sudo apt-get update -qq
+          bash .github/scripts/retry-with-apt-lock.sh sudo apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf \
+            xvfb xauth openbox xdotool x11-utils imagemagick webkit2gtk-driver ./dl/app.deb
+          PKG="$(dpkg-deb -f dl/app.deb Package)"
+          BIN="$(dpkg -L "$PKG" | grep -E '^/usr/bin/' | head -1)"; echo "APP_BIN=$BIN" >> "$GITHUB_ENV"
+          SH="$(dpkg -L "$PKG" | grep -E '/install\.sh$' | head -1)"
+          (cd "$RUNNER_TEMP" && bash "$SH" --tauri < /dev/null) > logs/backend.log 2>&1 & BACK=$!
+          npm ci --prefix studio --no-fund --no-audit
+          (cd studio/frontend && npm ci --strict-allow-scripts --no-fund --no-audit)
+          npx --prefix studio tauri build --debug --no-bundle > logs/build.log 2>&1 || { tail -40 logs/build.log; exit 1; }
+          cargo install tauri-driver --version 2.0.6 --locked > logs/cargo.log 2>&1 || { tail -30 logs/cargo.log; exit 1; }
+          wait "$BACK" || { tail -30 logs/backend.log; exit 1; }
+          sudo install -m 755 studio/src-tauri/target/debug/unsloth-studio "$BIN"
+          cmp studio/src-tauri/target/debug/unsloth-studio "$BIN" && echo "INFO running the patched build"
+      - name: Drive the app with a real mouse
+        timeout-minutes: 10
+        env:
+          OUT: ${{ github.workspace }}/out
+        shell: bash
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          xvfb-run -a -s "-screen 0 1440x900x24" bash -c 'openbox & sleep 1; exec python3 .github/scripts/desktop_probe.py'
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: fixed-linux
+          path: |
+            out/*.png
+            out/*.json
+
+  macos:
+    name: Patched app (macOS)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8  # stable @ 2026-03-27
+      - name: Build the patched app and install its backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dl logs
+          python -m pip install -q pyobjc-framework-Quartz "pillow>=10,<13"
+          curl -fsSL -o dl/app.tgz "$REL/Unsloth-Desktop-ARM64.app.tar.gz"
+          tar xzf dl/app.tgz -C /Applications
+          APP="$(ls -d /Applications/Unsloth*.app | head -1)"; BIN="$APP/Contents/MacOS/unsloth-studio"
+          echo "APP_BIN=$BIN" >> "$GITHUB_ENV"
+          (cd "$RUNNER_TEMP" && bash "$APP/Contents/Resources/install.sh" --tauri < /dev/null) > logs/backend.log 2>&1 & BACK=$!
+          npm ci --prefix studio --no-fund --no-audit
+          (cd studio/frontend && npm ci --strict-allow-scripts --no-fund --no-audit)
+          npx --prefix studio tauri build --debug --no-bundle > logs/build.log 2>&1 || { tail -40 logs/build.log; exit 1; }
+          wait "$BACK" || { tail -30 logs/backend.log; exit 1; }
+          cp studio/src-tauri/target/debug/unsloth-studio "$BIN"
+          codesign --force --deep -s - "$APP"
+          echo "INFO running the patched build"
+      - name: Drive the app with a real mouse
+        timeout-minutes: 10
+        env:
+          OUT: ${{ github.workspace }}/out
+        shell: bash
+        run: python .github/scripts/mac_probe.py
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: fixed-macos
+          path: |
+            out/*.png
+            out/*.json
