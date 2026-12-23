@@ -37,9 +37,9 @@ jobs:
           sed 's/return document.execCommand("copy") \&\& written;/document.execCommand("copy"); return written;/' src/lib/copy-to-clipboard.ts > src/lib/copy-to-clipboard-patched.ts
           if cmp -s src/lib/copy-to-clipboard.ts src/lib/copy-to-clipboard-patched.ts; then echo "patch did not apply"; exit 1; fi
           grep -n "execCommand(\"copy\")" src/lib/copy-to-clipboard.ts src/lib/copy-to-clipboard-patched.ts
-          cp ../../.github/probe25021/entry.ts src/probe-entry.ts
+          cp ../../.github/probe25021/entry.tsx src/probe-entry.tsx
           mkdir -p /tmp/site /tmp/shots && cp ../../.github/probe25021/index.html /tmp/site/
-          npx --yes esbuild@0.25.0 src/probe-entry.ts --bundle --format=iife --alias:@=./src '--define:import.meta.env={}' --outfile=/tmp/site/bundle.js
+          npx --yes esbuild@0.25.0 src/probe-entry.tsx --jsx=automatic '--define:process.env.NODE_ENV="production"' --bundle --format=iife --alias:@=./src '--define:import.meta.env={}' --outfile=/tmp/site/bundle.js
           ls -la /tmp/site
       - name: "Click both buttons in real Safari"
         timeout-minutes: 10
