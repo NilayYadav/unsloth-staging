@@ -5,22 +5,22 @@ const { ARM, URL, PASS, OUT, CN } = process.env; fs.mkdirSync(OUT, { recursive: 
 const answers = () => { try { return execFileSync('docker', ['exec', CN, 'cat', '/tmp/standin.jsonl']).toString().trim().split('\n').filter(Boolean).map(JSON.parse); } catch { return CN ? [] : (fs.existsSync('/tmp/standin.jsonl') ? fs.readFileSync('/tmp/standin.jsonl', 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []); } };
 (async () => {
   const b = await chromium.launch({ args: ['--no-sandbox'] }); const ctx = await b.newContext({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 2, locale: 'en-US' });
-  const p = await ctx.newPage(); p.setDefaultTimeout(20000); const rows = [];
+  const p = await ctx.newPage(); p.setDefaultTimeout(60000); const rows = [];
   const api = (path, m = 'GET', body) => p.evaluate(async ([path, m, body]) => { let t = localStorage.getItem('unsloth_auth_token') || ''; try { const j = JSON.parse(t); if (typeof j === 'string') t = j; } catch {} const r = await fetch(path, { method: m, headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); const x = await r.text(); try { return JSON.parse(x); } catch { return { status: r.status, text: x.slice(0, 300) }; } }, [path, m, body]);
   const calm = async () => { for (let i = 0; i < 3; i++) { const l = p.locator('button').filter({ hasText: /^(Later|Not now|Remind me later|Skip|Got it|Dismiss)$/ }).filter({ visible: true }); if (await l.count()) await l.first().click({ timeout: 2500 }).catch(() => {}); await sleep(300); } };
   const button = n => p.getByRole('button', { name: n }).filter({ visible: true }); const running = () => p.locator('button[aria-label*="Stop gen"], button[aria-label="Stop"]').filter({ visible: true }).count();
   try {
-    await p.goto(URL + '/chat'); await sleep(5000);
+    await p.goto(URL + '/chat', { waitUntil: 'domcontentloaded' }); await sleep(5000);
     if (await p.locator('input[type=password]').count()) { await p.locator('input[type=password]').first().fill(PASS); await button(/log ?in|sign ?in|continue/i).last().click(); await sleep(7000); } await calm();
     if (process.env.ADD) {
       let nav = p.getByRole('button', { name: /Apps, MCP & Skills/ }); if (!(await nav.count())) { await p.getByRole('button', { name: /^(Open )?settings$/i }).last().click(); await sleep(2000); }
       await nav.first().click(); await sleep(1500); await p.getByRole('tab', { name: /^Skills/ }).first().click(); await sleep(1500);
       await p.getByRole('dialog').getByRole('button', { name: 'Add', exact: true }).click(); await sleep(700); await p.getByRole('menuitem', { name: /^New skill/ }).click(); await sleep(1500); await p.locator('[data-skill-from="skills.fromFile"]').click(); await sleep(1500);
-      await p.locator('[data-add-box=file] input[type=file]').setInputFiles(__dirname + '/trip-costs.zip'); await p.locator('[data-add-skills]').waitFor(); await sleep(700); await p.locator('[data-add-skills] [data-add-submit]').click(); await sleep(4000);
-      await p.screenshot({ path: `${OUT}/skill-added.png` }); await p.goto(URL + '/chat'); await sleep(4000); await calm();
+      await p.locator('[data-add-box=file] input[type=file]').setInputFiles(__dirname + '/trip-costs.zip'); await p.locator('[data-add-skills]').waitFor(); await sleep(700); await p.locator('[data-add-submit]').filter({ visible: true }).last().click(); await sleep(4000);
+      await p.screenshot({ path: `${OUT}/skill-added.png` }); await p.goto(URL + '/chat', { waitUntil: 'domcontentloaded' }); await sleep(4000); await calm();
     }
     const want = process.env.MODEL || 'unsloth/Qwen3-0.6B-GGUF'; let S = await api('/api/inference/status');
-    if (!String(S.active_model || '').includes(want.split('/')[1])) { console.log('load', JSON.stringify(await api('/api/inference/load', 'POST', { model_path: want, gguf_variant: process.env.VARIANT || 'Q4_K_M', max_seq_length: 16384 })).slice(0, 200)); for (let i = 0; i < 900; i++) { await sleep(1000); S = await api('/api/inference/status'); if (S.active_model && !(S.loading || []).length) break; } await p.reload(); await sleep(6000); await calm(); }
+    if (!String(S.active_model || '').includes(want.split('/')[1])) { console.log('load', JSON.stringify(await api('/api/inference/load', 'POST', { model_path: want, gguf_variant: process.env.VARIANT || 'Q4_K_M', max_seq_length: 16384 })).slice(0, 200)); for (let i = 0; i < 900; i++) { await sleep(1000); S = await api('/api/inference/status'); if (S.active_model && !(S.loading || []).length) break; } await p.reload({ waitUntil: 'domcontentloaded' }); await sleep(6000); await calm(); }
     const off = (await api('/api/skills')).find(s => s.name === 'off-costs'); if (off) await api('/api/skills/off-costs/enabled', 'PUT', { enabled: false });
     console.log(ARM, 'model', S.active_model, '| skills', (await api('/api/skills')).filter(s => s.source !== 'bundled').map(s => `${s.name}:${s.enabled ? 'on' : 'off'}`).join(' '));
     for (const a of process.argv.slice(2)) {
