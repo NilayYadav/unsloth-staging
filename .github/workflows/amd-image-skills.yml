@@ -1,0 +1,45 @@
+name: AMD image, skills run their scripts
+on:
+  push:
+    branches: [pr-27827-amd-image-ci]
+permissions:
+  contents: read
+concurrency:
+  group: amd-image-skills-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  amd-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reclaim disk
+        run: |
+          df -h / /mnt || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift \
+                      /usr/local/share/powershell /usr/local/julia* /opt/microsoft /usr/share/miniconda /opt/az /usr/local/share/boost /usr/local/share/chromium || true
+          sudo docker image prune -af > /dev/null 2>&1 || true
+          df -h /
+      - name: Pull the published AMD image
+        timeout-minutes: 60
+        run: |
+          docker pull -q unsloth/unsloth-rocm@sha256:4b63e3f399b6246be647437b001b1eb0291a999223c22b81816dea0632e64572
+          docker images; df -h /
+      - name: Install the browser
+        timeout-minutes: 15
+        working-directory: .github/scripts/amd_skills
+        run: |
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1.62.0
+          npx playwright install --with-deps chromium
+      - name: Skills in the AMD image, as published and with the fix
+        timeout-minutes: 80
+        run: bash .github/scripts/amd_skills/run.sh
+      - name: Upload the pages and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: amd-image-skills
+          path: out
+          retention-days: 14
