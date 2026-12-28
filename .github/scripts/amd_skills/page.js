@@ -15,7 +15,7 @@ const answers = () => { try { return execFileSync('docker', ['exec', CN, 'cat', 
     if (process.env.ADD) {
       let nav = p.getByRole('button', { name: /Apps, MCP & Skills/ }); if (!(await nav.count())) { await p.getByRole('button', { name: /^(Open )?settings$/i }).last().click(); await sleep(2000); }
       await nav.first().click(); await sleep(1500); await p.getByRole('tab', { name: /^Skills/ }).first().click(); await sleep(1500);
-      await p.getByRole('dialog').getByRole('button', { name: 'Add', exact: true }).click(); await sleep(700); await p.getByRole('menuitem', { name: 'Import a file' }).click(); await sleep(1500);
+      await p.getByRole('dialog').getByRole('button', { name: 'Add', exact: true }).click(); await sleep(700); await p.getByRole('menuitem', { name: /^New skill/ }).click(); await sleep(1500); await p.locator('[data-skill-from="skills.fromFile"]').click(); await sleep(1500);
       await p.locator('[data-add-box=file] input[type=file]').setInputFiles(__dirname + '/trip-costs.zip'); await p.locator('[data-add-skills]').waitFor(); await sleep(700); await p.locator('[data-add-skills] [data-add-submit]').click(); await sleep(4000);
       await p.screenshot({ path: `${OUT}/skill-added.png` }); await p.goto(URL + '/chat'); await sleep(4000); await calm();
     }

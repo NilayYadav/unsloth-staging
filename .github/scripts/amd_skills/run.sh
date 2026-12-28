@@ -24,7 +24,7 @@ start() { # NAME VOLUME fix|published
 }
 
 model() { # NAME standin|real
-    docker exec "$1" sh -c 'find -L '"$APP"'/llama.cpp -name "llama-server*" -type f | xargs -r readlink -f | sort -u' | tr -d '\r' > /tmp/servers; cat /tmp/servers
+    docker exec "$1" sh -c 'find -L '"$APP"'/llama.cpp \( -name llama-server -o -name llama-server.real \) -type f | xargs -r readlink -f | sort -u' | tr -d '\r' > /tmp/servers; cat /tmp/servers
     while read -r s; do case "$s" in
         *.real) if [ "$2" = real ]; then docker exec "$1" mv -f "$s" "${s%.real}"; fi;;
         *) if [ "$2" = standin ]; then docker exec "$1" mv "$s" "$s.real"; docker cp "$HERE/standin.py" "$1:$s"; docker exec "$1" chmod 755 "$s"; fi;;
