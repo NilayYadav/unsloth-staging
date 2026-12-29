@@ -28,6 +28,8 @@ class Studio:
         home.mkdir(parents=True); self.hf.mkdir()
         env = {**os.environ, "UNSLOTH_STUDIO_HOME": str(home), "HF_HOME": str(self.hf), "UNSLOTH_STUDIO_PASSWORD": PW,
                "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+        if sys.platform == "darwin":
+            env["UNSLOTH_AUDIO_CPP_BACKEND"] = "cpu"  # the hosted Mac's virtual GPU crashes the audio runtime
         subprocess.run([str(PY), str(src / "studio/install_audio_cpp_prebuilt.py"), "--install-dir", str(home / "audio.cpp")], env=env, check=True, stdout=subprocess.DEVNULL)
         subprocess.run([str(PY), "-c", f"from huggingface_hub import hf_hub_download as d; d('audio-cpp/audio.cpp-gguf','MossFormer2-GGUF/{WANTED}')"], env=env, check=True)
         self.log = open(root / "studio.log", "w", encoding="utf-8")
