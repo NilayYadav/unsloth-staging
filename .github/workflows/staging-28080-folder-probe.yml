@@ -1,0 +1,58 @@
+name: PR 28080 working folder on real servers
+on:
+  push:
+    branches: [pr-28080-fix-ci]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  folders:
+    name: folders ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Unsloth
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/install-unsloth-local
+        with:
+          gh-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Unsloth (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm install -g 'npm@^11' 2>&1 | Out-Host
+          pwsh -NoProfile -ExecutionPolicy Bypass -Command '$ErrorActionPreference = "Stop"; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited with code $LASTEXITCODE" }
+          Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.unsloth\studio\bin"
+      - name: Choose real folders through a running server
+        run: |
+          mkdir -p logs
+          bash .github/scripts/boot-studio-api-only.sh --port 18980 --api-only
+          bash .github/scripts/wait-for-health.sh --port 18980
+          python .github/scripts/folder_probe.py http://127.0.0.1:18980 ~/.unsloth/studio/auth
+      - name: Server log
+        if: failure()
+        run: tail -120 logs/studio.log
