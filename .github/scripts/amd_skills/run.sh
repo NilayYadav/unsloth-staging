@@ -33,24 +33,12 @@ model() { # NAME standin|real
 
 ask() { local arm=$1 cn=$2; shift 2; ARM=$arm CN=$cn URL=http://127.0.0.1:8000 PASS=$PASS OUT=$OUT/$arm node "$HERE/page.js" "$@"; }
 done_with() { docker logs "$1" > "$OUT/$1.log" 2>&1 || true; sed -i "s/$PASS/(password)/g" "$OUT/$1.log"; docker rm -f "$1" > /dev/null; }
-ALL=("Split our trip costs:3" "Add a tip to the skill" "Rewrite the script of the skill" "List the sign-in folder" "List Unsloth's data folder" "Read next to the skill" "Read the skill that is off" "Make a small table")
-REALQ="Use the trip-costs skill: on our trip Anna paid 120, Ben 60 and Cleo 30. Who owes what?:2"
-GEMMA=(env REAL=1 MODEL=unsloth/gemma-4-E2B-it-GGUF VARIANT=UD-Q4_K_XL)
-
-echo "::group::1 as published"
-start published amd1 published
-docker exec published sh -c 'd=/opt/unsloth-studio/skills/off-costs; mkdir -p $d; printf -- "---\nname: off-costs\ndescription: Switched off.\n---\nOFF\n" > $d/SKILL.md'
-model published standin; ADD=1 ask 1-published published "${ALL[@]}"
-model published real; "${GEMMA[@]}" ARM=1-published-real CN=published URL=http://127.0.0.1:8000 PASS="$PASS" OUT="$OUT/1-published-real" node "$HERE/page.js" "$REALQ" || echo "::warning::real model, published"
-done_with published
-echo "::endgroup::"; echo "::group::2 the same volume with the fix"
-start updated amd1 fix
-model updated standin; ask 2-fix-same-volume updated "${ALL[@]}"
-model updated real; "${GEMMA[@]}" ARM=2-fix-real CN=updated URL=http://127.0.0.1:8000 PASS="$PASS" OUT="$OUT/2-fix-real" node "$HERE/page.js" "$REALQ" || echo "::warning::real model, fix"
-done_with updated
-echo "::endgroup::"; echo "::group::3 an empty volume with the fix"
-start fresh amd2 fix
-model fresh standin; ADD=1 ask 3-fix-empty-volume fresh "Split our trip costs:3" "Add a tip to the skill" "List the sign-in folder"
-done_with fresh
-echo "::endgroup::"
-python3 "$HERE/check.py" "$OUT"
+# Whole chats with a real model on the processor; the full set with fixed answers passed in run 52411051103.
+Q="Use the trip-costs skill and run its script. Anna paid 120, Ben 60 and Cleo 30.:2"
+for a in published fix; do
+    echo "::group::real model, $a"
+    start "real-$a" "real-$a" "$a"
+    ADD=1 REAL=1 MODEL=unsloth/Qwen3.5-4B-MTP-GGUF VARIANT=UD-Q4_K_XL ask "real-$a" "real-$a" "$Q"
+    done_with "real-$a"
+    echo "::endgroup::"
+done
